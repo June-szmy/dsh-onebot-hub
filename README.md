@@ -14,6 +14,8 @@
 
 </div>
 
+> **Fork 说明**：本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，**从上游 `0.12.6` 版本开始**在源码上直接打本地补丁（不再跟随上游 `0.13.x`）。本地改动记录见 [CHANGELOG.md](CHANGELOG.md)。
+
 > **已经有一个 NoneBot 机器人，又用不上 DSH？**
 > 那这个插件解决不了你的问题——它自己不是聊天机器人，只是把 **DSH agent** 和一个看得见的
 > OneBot 枢纽接在一起。想要一个能直接聊天的群友，装
@@ -764,6 +766,8 @@ node --import ./test/register-stubs.mjs test/load-check.mjs   # 装配与工具�
 
 ## 更新日志
 
+本 fork 从 **0.12.6** 起在本地打了补丁，本地改动记录见 [CHANGELOG.md](CHANGELOG.md)；下表为上游 0.12.6 及更早版本的更新日志。
+
 | 版本 | 要点 |
 | --- | --- |
 | **`0.12.4`** | **上游只剩三格**：类型（OneBot / QQ 官方机器人）、连接方式（反向 / 正向 WS）、地址——老键 `upstreamListen` / `upstreamUrl` 照旧读，hub 自己推出这三格。**「让下游干活」也算这一轮动过手**：注入下游、执行管理动作、发媒体、建删任务都不再被当成沉默（只读查询、预测、预演仍然算），连续两轮没留痕才回休眠。**一次 `onebot_invoke` 里的两个身份分开讲**：说话人（`user_id`，下游按它判权限）与链路（默认探针、可 `link:"real"`），回执第一行直接答「哪条链路 / 谁说的 / 回复进不进群」。**可以遮蔽别的插件塞进提示词的段落**（`agent.hidePromptSections`，默认空）：用来去掉对 QQ 场景没用的全局注入（例如 `raw-html-v2:vcp` 那套 HTML 渲染协议）。自带人设「蓝色大肥鱼」换成网友后来写的第二人称版（10 条知识）。另加：官方通道喂下游三修、表情表换成 QQ 客户端那份（329 条）、群通知进群会话、长回复不再被砍。 |
@@ -787,6 +791,8 @@ node --import ./test/register-stubs.mjs test/load-check.mjs   # 装配与工具�
 | 更早 | 见 [Releases](https://github.com/Funny1Potato/dsh-onebot-hub/releases) |
 
 ## English
+
+> **Fork note:** this repository is forked from upstream at **v0.12.6** and maintained with local patches (it does not follow upstream 0.13.x). See [CHANGELOG.md](CHANGELOG.md) (Chinese) for the local changes.
 
 A DeepSeek Harness plugin that puts DSH on an OneBot v11 bus: LLOneBot / NapCat / go-cqhttp on top, any number of NoneBot or other OneBot implementations below.
 

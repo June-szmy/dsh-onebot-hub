@@ -1,0 +1,230 @@
+# dsh-onebot-hub 本地补丁记录（Changelog）
+
+本仓库是 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub) 的 fork，**从上游 `v0.12.6`（commit `b0bcc112`）起**在源码上直接打本地补丁，后续不再跟随上游 `0.13.x`。上游原有更新日志见 [README.md](README.md) 的「更新日志」一节；本文只记 fork 之后的本地改动（新 → 旧）。
+
+## 当前补丁文件（相对上游 v0.12.6）
+
+| 文件 | 当前本地改动 |
+| --- | --- |
+| `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
+| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本、`sentNow` 结算修复、token 用量累计、`resetContext` |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与改动后清静态账、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 记账、`syncFromHost()` 对账、定时提醒到点闸 |
+| `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
+| `lib/reply.js` | `resolveQuoteId()` 修复引用回复时间回填为 0 |
+| `lib/client.js` | 设置页新增字段的标签/说明 |
+| `lib/agent/policy.js` | `AWAKE_SILENT_TURNS=5`、轮换 `rotateTurns`/`rotateTokens` 默认值与解析、`segmentTurns`/`segmentTokens`、`outsideSince`/`outsideCapped` |
+| `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理） |
+| `lib/stamp.js` | `mdhms`/`hms`/`fulls` 秒级时间戳 |
+| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口 |
+| `lib/memory/assembler.js` | `renderWindow` 秒级时间、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`） |
+| `lib/memory/digest.js` | `renderDigest` 秒级时间 |
+| `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`） |
+| `lib/memory/receipt.js`（新增） | `onebot_memory` 回执的前后差异计算（只回本次改动） |
+
+另有 **不在补丁集但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
+
+---
+
+## 2026-12-16
+
+### `onebot_memory` 回执瘦身 + 写记忆不再每次重发整份 live 上下文
+
+- **问题**：`onebot_memory` 回执把 `active.list` 与 `long_term_list` 整张表吐回（长期记忆 200+ 条、每条 80 字 ≈ 2 万字符）；且每次写成功都会清静态上下文账 `forgetStaticContext`，下一轮重发 48k 整份静态上下文。
+- **改动**：
+  - 新增 `lib/memory/receipt.js`：`captureReceiptState` / `buildReceiptChanges`，按 id 对比写入前后两份列表，返回 `changed`（`active` / `long_term` / 可选 `short_term`，每项 `added`/`modified`/`removed` + 最新 `index`，删除带 `wasIndex`）与 `shifted`（幸存条目的序号是否变化）。`before` 必须在 `applyMemoryOps` 之前拍（`store.modify` 原地改对象）。
+  - `lib/index.js`：回执改为 `changed` + `counts`，附注「全表用只读的 `onebot_context`」；`forgetStaticContext` 从「`result.ok` 每次调用」收紧为「`shifted || self 变动`」——普通 add/modify 不再触发 48k 重发（回执已给新文本/序号），删/结算/前插使序号整体前移或改「关于我自己」时才重发。
+  - `lib/mind.js`：`forgetStaticContext` 注释同步。
+  - 补丁集新增 `lib/memory/receipt.js`，共 15 个文件。
+- **验证**：用真实 `MemoryStore` + `ActiveStore` + `applyMemoryOps` 实跑 13 条断言全过（add/modify/delete、active add/update/settle、after=null 等）。
+
+## 2026-12-14
+
+### 段内轮换加回 token 上限（10 轮 / 5M，先到先换）
+
+- `lib/agent/policy.js`：新增 `rotateTokens: 0`（0 = 关），`initialWakeState` 加 `segmentTokens`。
+- `lib/mind.js`：`noteSessionEvent` 按 `assistant/message.usage` 的 input+cache+output 累加 `segmentTokens`（只在 awake 时）；`#maybeRotateSegment` 改为轮数或 token 先到先换，日志分三种原因；`#enterAwake` / `#rotateSegment` 清零 `segmentTokens`。
+- `lib/index.js`：agent schema 与 `resolveConfig` 加 `rotateTokens`。`lib/client.js`：设置页补 `agent.rotateTokens` 说明。
+- 运行配置：`agent.rotateTurns: 10`、`agent.rotateTokens: 5000000`。
+- **验证**：默认解析 30 轮 / 0；线上配置 10 / 5,000,000；判据模拟 9 轮不换、10 轮换、3 轮 5M 换、4.99M 不换。
+
+## 2026-12-13
+
+### 开局快照「本段之前」窗口 40 行 → 30 行
+
+- `lib/mind.js`：新增 `OPENING_MAX_LINES = 30`；`#openingText` 正常路径传 `maxLines: 30`；重启后走会话卡的路径同样 `.slice(-30)`。`assembler.js` 默认 40 不动（`onebot_context` 仍 40）。
+- **验证**：40 条假事件实跑默认 40 行、传 30 输出 30 行。
+
+### live 上下文小切：静态块只在段首发一次，段中只发动态块
+
+- `lib/memory/assembler.js`：`assembleContext` 多返回 `staticText` / `dynamicText`，静态名单 `['memory','self','memes']`（排除法——只列静态名，新 section 默认动态）。
+- `lib/mind.js`：新增 `STATIC_GIVEN_NOTE` 与 `#staticGiven` 账本；`liveContext` 段首发整份、段中只发动态块（`#liveCache` 带 `mode`）；新增 `forgetStaticContext()`；清账点与 `#openingPresented` 同步（交还、段内轮换、`resetContext`、换装 force）；`onebot_hub_status` 的 `liveContext` 加 `mode`/`staticGiven`。
+- `lib/index.js`：`onebot_context` 输出加 `split`（staticChars/dynamicChars）；`onebot_memory` 写成功后清静态账，`onebot_memes` add 成功也清账。
+- 评审要点（三人评审）：清单必须用**排除法**（白名单会漏 section）；`memes` 算静态但由入库/写入时清账；写记忆段内不可见是真回归需保留机制。
+- **验证**：假数据探针断言静态块含【长期记忆】【表情包】、动态块不含；段首整份约 48k。
+
+### 表情清单收窄到 30 条 + 清单外指针
+
+- `lib/memes/store.js`（`renderForPrompt`，不在补丁集）：清单外有剩余时文案改为「清单外还有 N 个没列出来——先 `onebot_memes{action:"list",q:"关键词"}` 查 id 与简介（id 有效就能发，别编造 id）」，去掉「只能使用下面列出的 id」。
+- `lib/index.js`：`onebot_memes` 的 `list` 加 `q` 关键词筛（匹配 id/简介/关键词/完整描述），返回 `matched`；去掉冗余 `promptText`。
+- 运行配置：`memes.topK: 60 → 30`；真库 200 张 → 清单 47 行 / 3,060 字符（常用 35 + 新入库 10）。
+- **验证**：真库实跑头部文案「…常用的 35 个、新入库 10 个，全库共 200 个；清单外还有 155 个…」。
+
+### 修「每 5 轮就被归档」：`#noteSpokeOutcome` 漏了 `sentNow` 账
+
+- `lib/mind.js` flush 结算点：`Boolean(candidate) || Boolean(external)` → 再加 `|| Boolean(sentNow)`。12-02「调用即发」后 reply 缓冲恒空，漏 `sentNow` 会让每轮都被记成沉默，满 5 轮回休眠归档。reawake 路径本来就带 `sentNow`。
+- **验证**：抽样最近 12 段，11 段正好 5 轮；修复后段内轮数可超过 5。
+
+### 修「段首整份从未给到」：`#staticGiven` 记账时点
+
+- `lib/mind.js`：`liveContext` 不再在返回 full 时立即记账；改为 `#flush` 投递成功后 `if (openingRound && ok) this.#staticGiven.add(sessionKey)`。装配发生在投递前（预热/预装配），提前记账会让段首整份被吞，首条 `runtime-context` 只有 8.3~10.7k。
+- **验证**：重启后每段首条 `runtime-context` 约 48k、含【长期记忆】。
+
+## 2026-12-03
+
+### hub 依赖改为 `link:` 源码目录（本地补丁进入源码树）
+
+- 从 `file:*.tgz`（解包成 `node_modules` 实心目录，任何 `pnpm install` 都会覆盖补丁）迁到 `link:F:/.../dsh-plugins/dsh-onebot-hub` + Junction；补丁直接写在源码目录，`pnpm install` 不再冲掉。运行时依赖装在源码目录自己的 `node_modules`，`.npmrc` 写 `legacy-peer-deps=true`，`package-lock.json` 同步。
+- 验证：`pnpm install` 后源码树哈希全不变；模拟装其他插件后补丁副本 0 不一致；模块解析与 `lib/index.js` 整入口加载成功。
+
+### 外部代发回流（`#externalOut`）
+
+- `lib/mind.js`：新增 `noteExternalSend()` 队列（按 id 去重、每会话 20 条）+ `#renderExternalOut()`：把「我刚通过外部通路说过的话」插在开局快照之后、【新消息】之前；非段首轮渲最近 5 条、每条压一行 + 截 200 字，多出的报「更早的 N 条省略」；段首轮只核销被 `snapshot.events` 包含的条目。`#lastSendAt` 不再排除 `refs.external`。
+- 诊断：`stats.externalOutFed` / `externalOutQueued`。
+- **验证**：33 条断言 + 8 个变异体全过，旧回归全绿。
+
+### `onebot_media{link:'hub-media:…'}` 崩溃修复（`lib/media.js` 纳入补丁集）
+
+- `lib/media.js`：`#readBytes()` 的 hub-media 分支把 `readRef()` 的 `{bytes}` 转成后续期望的 `{data}` 并补防御，不动 `readRef()` 签名（图生图仍用 `.bytes`）。
+- 同时覆盖 `durable:true` + `file:'hub-media:…'` 的第二入口。
+- **验证**：`hub-media:` 读取（2.8MB gif 不崩、`mediaType image/gif`）、不存在 ref 返回 error 不抛；未修复版对照逐字复现报错。补丁集 13 → 14。
+
+## 2026-12-02
+
+### `onebot_reply` 调用即发（`agent.replySendNow`，默认 true）
+
+- `lib/index.js`：`makeReplyTool` 收 `sendNow`，capture 后立刻 `take()` + `await deliverNow()`；回执写「已发出 N/M 条（HH:MM:SS）+ 消息号」；工具描述按模式生成。
+- `lib/mind.js`：`deliver()` 加 `{immediate, external}`；修 `callUpstream` 断线抛出导致候选丢失、`retcode` 取失败那条；新增 `#turnSent` 本轮发言账（`flush`/`reawake`、`speakAssistantText` 兜底、`stats.lastTurn` 改用）。
+- `lib/reply.js`：注释口径同步。
+
+### 行内时间戳升秒 + 顺序标注
+
+- `lib/stamp.js`：新增 `mdhms`（`MM-DD HH:MM:SS`）、`hms`、`fulls`。
+- `lib/mind.js`：`#batchLines` 与批头「现在」升秒；`export formatBatchLine()`；插话头补「你上次发言 HH:MM:SS」，倒挂行挂「（早于你 HH:MM:SS 那条）」；`#lastSendAt` 忽略 failed/system（12-03 起不再排除 external）；额度兜底消息带 `refs.system`。
+- 后续补充（同日 09:10）：`lib/memory/assembler.js` 的 `renderWindow`、`lib/memory/digest.js` 的 `renderDigest`、`lib/mind.js` 的卡行与图片补描行也改用 `mdhms`。补丁集 11 → 13（新增 assembler.js / digest.js）。
+
+### 外部代发入口 `POST /onebot-hub/send`
+
+- 新增 `lib/external-send.js`（挂宿主 webServer）：请求 `{sessionKey|group_id/user_id, text?, images?, quote_message_id?, requestId?, dryRun?}`；只读 403、目标白名单、图片目录限制、requestId 10 分钟去重；发送复用 `mind.deliver({external:true})`，时间线记 `hub-out + refs.external`。
+- `lib/index.js`：`externalSend` 配置与路由挂载。`lib/client.js`：`agent.replySendNow` 与 `externalSend.*` 设置页四条说明。
+- **验证**：`hub-reply-sendnow-check` 19、`hub-order-mark-check` 11（补后 13）、`hub-external-send-check` 34，旧回归全绿。
+
+## 2026-12-01
+
+### 段内轮换删掉 token 上限，只留 30 轮
+
+- 上下文：11-21 落地为 30 轮 / 5M，12-01 去掉 token 一项，12-14 又加回 10 轮 / 5M。
+- 当天改动：`lib/mind.js` 删 `#segmentUsage` 相关逻辑与 `#maybeRotateSegment` 的 token 判定；`lib/agent/policy.js` 删 `rotateTokens`/`segmentTokens`；`lib/index.js`、`lib/client.js` 同步；轮换专项 38 条断言全过。
+
+### 子代理保活守卫（12-01 事故修复）
+
+- 事故：父会话连续 5 轮沉默回休眠 → `pool.retire` → 宿主 `stopActivity` 把在另一个 agentKey 上的 continuable 子代理与其 ASR job 一起掐死。
+- 修复：`lib/agent/pool.js` 新增 `hasRunningSubagents(agentKey)`（`ctx.agents.list()` 里找直接子级 + `origin:'subagent'` + `status:'running'`）；`lib/mind.js` 新增 `#holdForOutsideWork()`，在三条退休路径（连续沉默、空转超时、段内轮换）豁免，固定 40 分钟兜底 `SUBAGENT_HOLD_MAX_MS`（`outsideSince`/`outsideCapped` 进诊断）；`lib/agent/policy.js` 增加 `outsideSince`/`outsideCapped`。
+- **验证**：37 条断言 + 12 个变异体全过。
+
+### 摘除三个旧补丁
+
+- `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 的 GIF 自动拼图/送看字节/帧抽补丁摘除，归档至 `patches\hub-patch-20261119\retired-20261201\`；GIF 改用 `vision.mode=segment` + 手动 `scripts\gif-sprite-sheet.mjs`。补丁集由 12 → 9。
+
+## 2026-11-22
+
+### 定时提醒只认「到点投递」，不再把「排期变更通知」当提醒
+
+- `lib/tasks.js`：`scheduleReminderOf()` 排除 `[SCHEDULE CHANGE]`，只认 `[SCHEDULE REMINDER]`（含 `[SCHEDULE REMINDER BATCH]` + `reminders_json`，返回多个 id）；`fire()` 新增到点闸：`source==='hub'` 时按 `when.ts` 或 `nextAt` 比 `now + EARLY_GATE_MS(60s)` 还晚 → `{early:true}` 不唤醒；手动 run / 总机会话不过闸。
+- `lib/index.js`：`session/event` 监听按 `reminder.scheduleIds` 逐条 `fireBySchedule`，被闸的打日志。
+- **验证**：7 条断言 + 变异体；旧回归全绿。
+
+## 2026-11-21
+
+### 普通会话段内轮换（初版 10 轮 / 30k 后调 30 轮 / 5M）
+
+- `lib/mind.js`：`#noteSpokeOutcome` 每结算一轮 `segmentTurns += 1` 并统一判轮换；`#maybeRotateSegment` 到阈值排进 `pool.enqueue`（不当场 retire，防 `stopActivity` 连坐）；`#rotateSegment` 先落盘 → `retire('segment:rotate')` → 清软状态与 `#openingPresented` → 保持 `awake`（`since` 不变、`silentTurns=0`、`lastTurnAt=now`）；总机会话不轮换。
+- `lib/agent/policy.js`：新增 `rotateTurns: 30`（0 = 关）与 `segmentTurns`；`lib/index.js`：schema/配置解析；`lib/client.js`：设置页说明（本补丁首次动 client.js）。token 上限在 11-21 初版有过（30 轮/5M），12-01 删、12-14 加回。
+- **验证**：46 条断言 + 11 个变异体。
+
+## 2026-11-20
+
+### 引用回复时间回填为 0 修复
+
+- `lib/reply.js` 新增 `resolveQuoteId()`：完整 message_id/上游真号直接命中；短号（≤7 位）在本会话时间线唯一命中才换，否则不挂引用；`0`/脏值/对不上不挂引用；8 位以上对不上时间线的原样放行。`lib/index.js` 两条发信路径接入。
+- **验证**：10 条用例（真实 L1 时间线）全过。
+
+### `!reset` 真清空上下文
+
+- `lib/mind.js` 新增 `resetContext(sessionKey)`：清上下文缓存/批量窗口/回复缓冲/渲染账 → `pool.retire()` 交还宿主会话 → 状态回休眠；在飞回合排进 `pool.enqueue` 返回 `queued:true`。`lib/chat-commands.js` 的 reset 改 async 调它；`lib/index.js` 把 `mind` 挂到 `commandServices`。长期记忆/时间线/会话卡/配额不动。
+- **验证**：11 条断言。
+
+## 2026-11-19
+
+### 补丁复原 + 任务定时适配 + 状态对账 + keepTools 通配
+
+- 复原 11-18 重装冲掉的 6 处补丁；手写补回 3 处：`lib/media/gif.js` 12 帧 4×3（后 12-01 摘）、`lib/agent/policy.js` `AWAKE_SILENT_TURNS` 2→5、`lib/index.js` keepTools 通配。
+- `lib/tasks.js`：`parseWhen` 输出 `{timing:{kind,...}}`；`create` 改用新签名；`deleteScheduleOf()` 走 `edit({id,action:'delete'})`（旧版回落 delete，`schedule_not_found` 当幂等）；`wakeResultLabel` 记账不重复计数。
+- `lib/tasks.js` + `lib/index.js`：新增 `syncFromHost({force})` 用宿主 `catalog()` 对账（非 active→本地 inactive；宿主无→标结束；`fireCount` 校准；`list/all` 入口 3 秒节流对账；`create` 数量闸对账后计数；`fire` 返回前对账）。
+- `lib/index.js`：`defaultToolDeny` 新增 `keepPattern()` 支持 `*` 通配（`mnemon_*`、`token_*` 等按真实工具名展开；`'*'` 整面放行兜底）。
+- **验证**：8 个改动文件 `node --check` 全过；整包 65 个 js 全过；假宿主单测 + 真机数据离线预演（活动任务 24 → 3 对齐）。
+
+## 2026-11-16
+
+### 工具遮罩整面关闭哨兵 `keepTools: '*'`
+
+- `lib/index.js`：`defaultToolDeny()` 最前加 `keepTools === '*'` → `return []`（整面不遮罩）。`agent.keepTools` 配置当时由白名单改为 `'*'`，随后（同日）改回全名白名单，哨兵逻辑保留。
+
+## 2026-11-14
+
+### `AWAKE_SILENT_TURNS` 2 → 5
+
+- `lib/agent/policy.js`：连续沉默轮阈值 2 → 5（`mind.js` 注释同步）。
+
+### GIF 拼图送 vlm 首帧 bug 修复（已摘除）
+
+- 原版 `hub.js#shrinkImage` 拼了雪碧图却把原 GIF attachment 交给 `describeImage`，拼图被丢弃、缓存键挂在原 GIF sha256 上。补丁：`lib/hub.js` 新增 `describeMedia()` 走拼好的 PNG；`lib/vision.js` 缓存键按实际送看字节；`lib/index.js` 同步。**已于 2026-12-01 摘除**（GIF 改走 segment + 手动抽帧）。
+
+## 2026-11-12
+
+### GIF 看图拼图参数 16 帧 4×4 → 12 帧 4×3（已摘除）
+
+- `lib/hub.js#shrinkImage` 调用 `maxFrames:12, height:360, cols:4`；`lib/media/gif.js` 默认值/注释同步（后随 12-01 摘除）。
+
+### hub 会话 agent 预设默认档改为 DSH 默认预设
+
+- `lib/index.js`：`presetFormOf()` 默认 `default`；`'__config__'` 提前返回 `'slim'`（点名 slim 在休眠期也能落地）；`onebot_tools` 的 preset 参数说明同步。
+
+### 子代理被连坐掐断防抖（`pool.isBusy` 守卫）
+
+- `lib/mind.js#noteSpokeOutcome`：连续沉默回休眠前加 `pool.isBusy()` 守卫（有在飞回合/排队唤醒就清零沉默轮）。
+
+## 2026-11-11
+
+### 聊天思考强度 `reasoningEffort` 真正落到请求
+
+- `lib/index.js`：`agentOptionsFor` 带 `reasoningEffort`（有值才带）；`wrapSetup` 里 `agent/pre-step` 每步 `agent.model.select()`，活会话也能在下一步跟上（修 DSH 0.2.2-rc.1 的 `installModelSelection` 只收一个参数导致配置被忽略、请求回落默认 high）。
+
+## 2026-11-10
+
+### GIF 抽帧拼图初版（已摘除）
+
+- `lib/media/gif.js`：新增 `uniformFrames`、`spriteSheet` 网格参数；`gifToSpriteSheet` 默认 `strategy:'uniform'`。
+- `lib/hub.js`：`enrichImages` 对 GIF 无条件先 `shrinkImage` 拼图再看。**后于 11-12 调参、11-14 修 bug、12-01 整体摘除**。
+
+## 2026-11-09
+
+### 任务定时适配宿主新 `schedule` 签名（初版）
+
+- `lib/tasks.js`：`parseWhen` 适配新 `timing` 两键、`create`/`edit` 签名、`wakeResultLabel` 记账等（11-19 完整落地为 `tasks.js` 补丁）。
+
+## 2026-11-08
+
+### 会话归属隔离（`session-scope.js` 初版）
+
+- 新增 `lib/session-scope.js`（`AsyncLocalStorage` 记本轮会话键）；`lib/mind.js` 两处 `pool.wake` 包进 `sessionScope.run`；`lib/index.js` 的 `inferSessionKey` 用 `currentTurnSessionKey()`（解决多群并发唤醒时会话归属串台）。
