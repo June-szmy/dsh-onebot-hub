@@ -28,6 +28,12 @@
 
 ## 2026-12-17
 
+### 提示词补引用 id 规则
+
+- 群聊引用又出现 `1970-01-01 08:00`：模型把消息行尾的 `#123456` 短标识当 `quote_message_id` 填；此前这条规则只在 `onebot_reply` 的参数说明里，不在每轮注入的提示词里。
+- `lib/mind.js`：`DEFAULT_GUIDANCE` 新增一条——引用时 `quote_message_id` 填完整 `message_id`（从 `onebot_timeline` 条目的 `refs.message_id` 取）；行尾 `#短号` 只是媒体消息的短标识，`t…` 时间线 id 也不能当引用 id。
+- 验证：`load-check` 新增 guidance 断言。
+
 ### 版本号 `0.12.6.1` → `0.12.7`（严格 SemVer）
 
 - 宿主升级到 DSH `0.3.0-rc.3` 后内置 pnpm 升到 `v11.28.5`，对 `package.json` 的 SemVer 校验变严，四段式 `0.12.6.1` 不再被接受；版本号改为 `0.12.7`。

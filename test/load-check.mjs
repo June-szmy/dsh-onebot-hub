@@ -1771,6 +1771,13 @@ async function runAsyncChecks() {
       DEFAULT_GUIDANCE.includes('调用的那一刻消息就进 QQ') && DEFAULT_GUIDANCE.includes('按调用顺序到达'),
       'guidance 要写清调用即发、多次调用按顺序到达，否则模型不敢分批发',
     );
+    // 2026-12-17：引用又出现 1970-01-01 08:00——行尾 #短号不是引用 id 这条要进每轮 guidance。
+    assert.ok(
+      DEFAULT_GUIDANCE.includes('quote_message_id')
+        && DEFAULT_GUIDANCE.includes('完整 `message_id`')
+        && DEFAULT_GUIDANCE.includes('`#123456` 只是媒体消息的短标识'),
+      'guidance 要写明引用用完整 message_id、行尾 # 短号不是引用 id',
+    );
     // 读上下文的判据（`m25796` 用户要求、`m25810` 定稿行文）：先滤掉自己发过的消息再看，
     // 滤掉之后群友之间还聊得通 → 那不是冲你来的。这是"别把别人的话题读成对自己的回应"的
     // 唯一锚点，掉了就等于没写（模型会退回"上一条是我发的，那下一条大概在回我"的默认读法）。
