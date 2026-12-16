@@ -5,6 +5,9 @@ node_modules/
 e2e-report.json
 *.log
 
+# MCP 临时回收站
+.mcp-trash/
+
 # 编辑器/系统
 .DS_Store
 Thumbs.db
