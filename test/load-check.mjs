@@ -1115,9 +1115,9 @@ check('下游接入端不再挂宿主 webServer：改由目标自己的地址监
 
 check('浏览器自诊断通道：上报路由 + head 注入', () => {
   // 路由：精确路径、每条各一份（重复 (kind,path) 在真宿主会抛错，这里防回归）。
-  // 四条：① 浏览器自诊断上报；② 设置页的模型清单（m024193）；③ 设置页的人设库（m23678）；
-  // ④ 设置页的官方通道扫码（m34313）。
-  assert.equal(recorded.routes.length, 4);
+  // 五条：① 浏览器自诊断上报；② 设置页的模型清单（m024193）；③ 设置页的人设库（m23678）；
+  // ④ 设置页的官方通道扫码（m34313）；⑤ 外部代发入口 /onebot-hub/send（2026-12-02）。
+  assert.equal(recorded.routes.length, 5);
   assert.equal(recorded.routes[0].kind, 'exact');
   assert.equal(recorded.routes[0].path, CLIENT_PROBE_PATH);
   assert.equal(typeof recorded.routes[0].handler, 'function');
@@ -1135,6 +1135,11 @@ check('浏览器自诊断通道：上报路由 + head 注入', () => {
   assert.ok(officialRoute, `官方扫码路由没注册：${OFFICIAL_QR_PATH}`);
   assert.equal(officialRoute.kind, 'exact');
   assert.equal(typeof officialRoute.handler, 'function');
+  // 外部代发那条：没有 onebot_* 工具的脚本/会话靠它进枢纽时间线。
+  const externalRoute = recorded.routes.find((route) => route.path === '/onebot-hub/send');
+  assert.ok(externalRoute, '外部代发路由没注册：/onebot-hub/send');
+  assert.equal(externalRoute.kind, 'exact');
+  assert.equal(typeof externalRoute.handler, 'function');
   // 注入：监听 webserver/index-inject，往表里 push 一条 head 内的内联脚本。
   const injectEvent = recorded.onEvents.find((entry) => entry.name === 'webserver/index-inject');
   assert.ok(injectEvent, '应当监听 webserver/index-inject');
@@ -1408,33 +1413,47 @@ check('onebot_timeline / onebot_reply 形状', () => {
   assert.ok(replyTool.parameters.text, '缺 text 参数声明');
 });
 
-await checkAsync('onebot_reply（会话缓冲版）：新排队先把上一条立即发出，回执说实话（m06083）', async () => {
+await checkAsync('onebot_reply：默认调用即发；sendNow:false 退回会话缓冲（m06083）', async () => {
   const flushed = [];
-  const tool = makeReplyTool(new ReplyBuffer(), { media: null, memes: { pathOf: () => null } }, () => {}, {
+  const deliverNow = async (candidate) => {
+    flushed.push(candidate.text);
+    return { status: 'ok', sentCount: 1, total: 1, failedAt: null };
+  };
+  const hub = { media: null, memes: { pathOf: () => null } };
+
+  // 默认（调用即发）：说明写明调用那一刻就发，调用一次真发一次。
+  const tool = makeReplyTool(new ReplyBuffer(), hub, () => {}, { deliverNow });
+  const desc = String(tool.description);
+  assert.ok(desc.includes('允许多次调用'), '工具说明要写明一轮可以多次调用（m06083）');
+  assert.ok(desc.includes('调用的那一刻就发出去'), '工具说明要写明调用即发');
+  const r1 = await tool.execute({ text: '第一批' });
+  assert.deepEqual(flushed, ['第一批'], '默认模式调用即发');
+  assert.match(r1, /已发出 1\/1 条/, `直发回执：${r1}`);
+
+  // 老模式（sendNow:false）：先排队，下一次调用把上一批冲出去。
+  const queued = [];
+  const legacy = makeReplyTool(new ReplyBuffer(), hub, () => {}, {
+    sendNow: false,
     deliverNow: async (candidate) => {
-      flushed.push(candidate.text);
+      queued.push(candidate.text);
       return { status: 'ok', sentCount: 1, total: 1, failedAt: null };
     },
   });
-  const desc = String(tool.description);
-  assert.ok(desc.includes('允许多次调用'), '工具说明要写明一轮可以多次调用（m06083）');
-  assert.ok(desc.includes('直接发出'), '工具说明要写明调用后会直接发出消息（m06083）');
-  // 第一次调用：只排队。
-  const r1 = await tool.execute({ text: '第一批' });
-  assert.equal(flushed.length, 0, '第一次调用没有上一批，不该触发投递');
-  assert.match(r1, /已排队回复/, `第一笔回执：${r1}`);
-  // 第二次调用：先把上一批冲正发出，再排队本批。
-  const r2 = await tool.execute({ text: '第二批' });
-  assert.deepEqual(flushed, ['第一批'], '上一批要经 deliverNow 立即发出');
-  assert.match(r2, /上一条回复已直接发出（1\/1 条）/, `冲正回执要说实话：${r2}`);
-  assert.match(r2, /已排队回复/, `本批照常排队：${r2}`);
+  assert.ok(String(legacy.description).includes('直接发出'), '老模式的说明要写明直接发出');
+  const l1 = await legacy.execute({ text: '第一批' });
+  assert.equal(queued.length, 0, '老模式第一次调用没有上一批，不该触发投递');
+  assert.match(l1, /已排队回复/, `第一笔回执：${l1}`);
+  const l2 = await legacy.execute({ text: '第二批' });
+  assert.deepEqual(queued, ['第一批'], '上一批要经 deliverNow 立即发出');
+  assert.match(l2, /上一条回复已直接发出（1\/1 条）/, `冲正回执要说实话：${l2}`);
+  assert.match(l2, /已排队回复/, `本批照常排队：${l2}`);
+
   // 失败路径：deliverNow 报 failed 时回执要带上第几条与 retcode。
-  const failTool = makeReplyTool(new ReplyBuffer(), { media: null, memes: { pathOf: () => null } }, () => {}, {
+  const failTool = makeReplyTool(new ReplyBuffer(), hub, () => {}, {
     deliverNow: async () => ({ status: 'failed', sentCount: 0, total: 2, failedAt: 1, retcode: -1935986436 }),
   });
-  await failTool.execute({ text: '甲' });
-  const r4 = await failTool.execute({ text: '乙' });
-  assert.match(r4, /发送失败（第 1\/2 条没发出去，retcode -1935986436）/, `失败回执要如实：${r4}`);
+  const r4 = await failTool.execute({ text: '甲' });
+  assert.match(r4, /\*\*没发全\*\*：已发出 0\/2 条，第 1 条失败（retcode -1935986436）/, `失败回执要如实：${r4}`);
 });
 
 check('onebot_invoke 能在工具层指定说话人 user_id，并明说换账号可能换结果', () => {
@@ -1749,8 +1768,8 @@ async function runAsyncChecks() {
       `guidance 里还留着"只有最后一次会发出去"的旧覆盖语义：${DEFAULT_GUIDANCE.match(/^.*只有最后一次.*$/m)?.[0] ?? ''}`,
     );
     assert.ok(
-      /多调一次|多次调用的内容都会按顺序到达/.test(DEFAULT_GUIDANCE),
-      'guidance 要写清"多调几次，前几批都会按顺序到达"，否则模型不敢分批发',
+      DEFAULT_GUIDANCE.includes('调用的那一刻消息就进 QQ') && DEFAULT_GUIDANCE.includes('按调用顺序到达'),
+      'guidance 要写清调用即发、多次调用按顺序到达，否则模型不敢分批发',
     );
     // 读上下文的判据（`m25796` 用户要求、`m25810` 定稿行文）：先滤掉自己发过的消息再看，
     // 滤掉之后群友之间还聊得通 → 那不是冲你来的。这是"别把别人的话题读成对自己的回应"的
@@ -1782,8 +1801,8 @@ async function runAsyncChecks() {
 
   await checkAsync('自建 agent 会加入 Agent 预设：meta.agentPreset + setup 里 mount，而不是「聚了人却不进预设」', async () => {
     const input = recorded.created[0] ?? recorded.resumed[0];
-    // 默认预设现在是内置精简预设（m04972 定案①）：会话头 meta 必须带它，mount 也要挂它。
-    assert.equal(input.meta?.agentPreset, 'onebot-hub-slim', 'create 没把预设写进会话头 meta（宿主不变量会拒掉它喊模型）');
+    // 2026-11-12 起默认预设是 DSH 默认预设（standard）：会话头 meta 必须带它，mount 也要挂它。
+    assert.equal(input.meta?.agentPreset, 'standard', 'create 没把预设写进会话头 meta（宿主不变量会拒掉它喊模型）');
     const mounted = recorded.presetMounts.at(-1);
     assert.ok(mounted, 'setup 回调里没有 mount Agent 预设');
     assert.equal(mounted.id, input.meta.agentPreset, 'mount 没带预设 id（该用 resolve 出来的那个）');
@@ -2249,20 +2268,22 @@ async function runAsyncChecks() {
       hub.mind.snapshot('group:55555', { actorId: '10001', audit: false }).blocks.longTerm.some((e) => Array.isArray(e.archive) && e.archive.length),
       '长期块里的条目要带着指针（渲染层靠它出〔详见 …〕）',
     );
-    // 回执里也要带一份最新的长期记忆序号表（`m20216`）：长期块的号同样会漂，
-    // 只回活跃层不够——模型照样会照着旧号 `long_term.modify`。
-    assert.ok(Array.isArray(rk.long_term_list), '回执里要有长期记忆的最新序号表');
-    assert.ok(rk.long_term_list.every((x, i) => x.index === i), '长期记忆序号也要连着编');
+    // 2026-12-16 回执瘦身：不再回整张 active.list / long_term_list，只回本次改动的
+    // changed（带最新序号）与 counts；全表用只读的 onebot_context 看。
+    assert.ok(Array.isArray(rk.changed?.long_term), '回执里要有长期记忆的改动明细');
     assert.ok(
-      rk.long_term_list.some((x) => x.text === '群里最后定了磨豆机买哪款'),
-      '刚写进去的那一行要在表里',
+      rk.changed.long_term.some((x) => x.change === 'added' && x.text === '群里最后定了磨豆机买哪款'),
+      '刚写进去的那一行要在 changed.long_term 里',
     );
+    assert.equal(typeof rk.counts?.long_term, 'number', 'counts 要报长期记忆条数');
+    assert.ok(Array.isArray(rk.changed?.active), '回执里要有活跃层的改动明细');
+    const activeRemoved = rk.changed.active.find((x) => x.change === 'removed');
+    assert.ok(activeRemoved, '结算掉的要出现在 changed.active（removed）');
+    assert.equal(activeRemoved.wasIndex, 0, '删掉的旧序号要带给模型');
+    assert.equal(rk.long_term_list, undefined, '不再回整张 long_term_list');
+    assert.equal(rk.active, undefined, '不再回整张 active.list');
     assert.ok(!hub.active.all().some((e) => e.text === '在讨论买哪款咖啡机'), '结算后活跃层不留"已完成"条目');
     assert.equal(hub.profiles.topic('咖啡机选购').status, 'closed');
-    // 回执带一份**最新序号**：结算掉一条，后面的号会前移，模型得知道现在几号对应哪一条。
-    assert.ok(Array.isArray(rk.active?.list), '回执里要有最新序号表');
-    assert.ok(rk.active.list.every((x, i) => x.index === i), '序号必须连着编');
-    assert.ok(!rk.active.list.some((x) => x.text === '在讨论买哪款咖啡机'), '结算掉的不该还在表里');
 
     // drop 就是直接删，不留痕。
     const dropIdx = hub.mind.snapshot('group:55555', { actorId: '10001', audit: false }).active;
@@ -2646,7 +2667,8 @@ async function runAsyncChecks() {
     const listed = JSON.parse(await t.execute({ action: 'list' }));
     assert.equal(listed.ok, true);
     assert.deepEqual(listed.items, []);
-    assert.match(String(listed.promptText), /不要编造 id/);
+    assert.equal(listed.matched, 0);
+    assert.equal(listed.promptText, undefined, 'list 不再回整份 promptText（上下文里已有一份）');
     assert.equal(typeof listed.stats.capacity, 'number');
     // brief 是 agent 必填：没写简介就明确拒绝（方案 v2：简介由 agent 自己写）
     const noBrief = JSON.parse(await t.execute({ action: 'add', link: 'base64://iVBORw0KGgo=', keywords: '开心' }));
@@ -2991,7 +3013,7 @@ async function runAsyncChecks() {
     }
   });
 
-  await checkAsync('内置精简预设：默认建会话进它 + 点名 default 本回合后立即重开 + 整段会话保持全量工具面（同段第二条消息不弹回、休眠后的下一次激活才回精简，回程段带开局快照）+ 跨休眠点名与窗口都仍生效', async () => {
+  await checkAsync('预设切换：默认建会话进 DSH 默认预设 + 点名 slim 立即重开 + 同段保持精简 + 休眠后的下一次激活回 default', async () => {
     const savedPrivates = pgHub.config.agentPrivates;
     pgHub.config.agentPrivates = { ...savedPrivates, 10001: {} };
     pgHub.mind.activeSessionKey = 'private:10001';
@@ -3033,14 +3055,15 @@ async function runAsyncChecks() {
       // recorded.created 是全部 pg 用例共享的，断言一律用相对起点的增量。
       const baseCreated = pgMake.recorded.created.length;
 
-      // ① 内置精简预设（m04972 定案①，装配时已 register）：新会话 meta.agentPreset 进它，mount 也挂它。
+      // ① 默认建会话进 DSH 默认预设（2026-11-12 起默认档）：meta 与 mount 都是 standard。
       await round(1);
       assert.equal(pgMake.recorded.created.length, baseCreated + 1, '一轮唤醒恰好建一个新会话');
       const meta1 = pgMake.recorded.created.at(-1).meta;
-      assert.equal(meta1.agentPreset, 'onebot-hub-slim', `create 的 meta 要带内置精简预设：${JSON.stringify(meta1)}`);
-      assert.equal(pgMake.recorded.presetMounts.at(-1).id, 'onebot-hub-slim', 'setup 的 mount 要进内置精简预设');
-      // m05750：slim 预设要带 6 行原生工具插件清单（照抄官方 standard 预设的对应行），
-      // 否则 slim 会话里 read/grep/pwsh/web 等 11 个原生工具一个都没有。
+      assert.equal(meta1.agentPreset, 'standard', `create 的 meta 要带 DSH 默认预设：${JSON.stringify(meta1)}`);
+      assert.equal(pgMake.recorded.presetMounts.at(-1).id, 'standard', 'setup 的 mount 要进 DSH 默认预设');
+      assert.equal(pgHub.preset.applied.get('private:10001'), 'default', 'applied 账要记 default');
+      assert.equal(pgHub.preset.sessionPid.get('private:10001'), 'standard', 'sessionPid 要记活会话的预设');
+      // m05750：内置精简预设照常注册，带 6 行原生工具插件清单（照抄官方 standard 预设的对应行）。
       const slimDef = pgMake.recorded.presetRegisters.find((d) => d.id === 'onebot-hub-slim');
       assert.ok(slimDef, 'hub 装配时要注册内置精简预设');
       assert.equal(slimDef.plugins?.length, 6, `slim 清单要正好 6 行：${JSON.stringify(slimDef?.plugins)}`);
@@ -3051,107 +3074,72 @@ async function runAsyncChecks() {
       const webRow = slimDef.plugins.find((r) => r.name === '@deepseek-ai/dsh-tool-web');
       assert.equal(webRow?.config?.fetch, true, 'tool-web 行要照抄官方 config（fetch:true）');
       assert.equal(process.platform !== 'win32', slimDef.plugins.find((r) => r.name === '@deepseek-ai/dsh-tool-pwsh').disabled, 'tool-pwsh 的 disabled 要跟平台走（同官方）');
-      assert.equal(pgHub.preset.applied.get('private:10001'), 'slim', 'applied 账要记 slim');
-      assert.equal(pgHub.preset.sessionPid.get('private:10001'), 'onebot-hub-slim', 'sessionPid 要记活会话的预设');
 
-      // ② onebot_tools{preset:'default'}：点名后**本回合结束后立即重开**（m04972 定案③）——
-      //    这里 flush 已落定，reawake 直接执行：交还旧会话、以 DSH 默认预设重开、备好说明段。
-      const q1 = JSON.parse(await def.execute({ preset: 'default' }));
-      assert.equal(q1.preset.queued, 'default', `要点名 default：${JSON.stringify(q1.preset)}`);
-      assert.equal(q1.preset.current, 'slim', '点名瞬间当前形态还是 slim');
+      // ② 点名 slim：本回合结束后立即重开，新会话用内置精简预设。
+      const q1 = JSON.parse(await def.execute({ preset: 'slim' }));
+      assert.equal(q1.preset.queued, 'slim', `要点名 slim：${JSON.stringify(q1.preset)}`);
+      assert.equal(q1.preset.current, 'default', '点名瞬间当前形态还是 default');
       assert.match(String(q1.note), /本回合/, 'note 要说"本回合结束立刻生效"');
       assert.equal(pgMake.recorded.created.length, baseCreated + 1, '点名瞬间不许建新会话（重开在回合后）');
       const reawakeResult = await pgHub.preset.lastReawake;
       assert.equal(reawakeResult?.woke, true, `裸激活要真的跑：${JSON.stringify(reawakeResult)}`);
       assert.equal(pgMake.recorded.created.length, baseCreated + 2, '重开要建新会话');
-      // m12385 真机事故：换装出来的是**新会话**（转录是空的），所以裸激活必须自己递一份开局快照。
-      // 只递"预设刚切换"这一句的话，模型看不到这段之前聊到哪——真机上它判"本轮无新对话内容"
-      // 直接沉默，旧会话里已经答应过的事（"下次你喊我一声我就发清单"）也接不上。
-      const reawakeFollowup = pgMake.recorded.followups.at(-1);
-      const reawakeText = String(reawakeFollowup?.content?.[0]?.text ?? reawakeFollowup?.content ?? '');
+      // 换装出来的是新会话（转录是空的），裸激活必须自己递一份开局快照（m12385）。
+      const reawakeText = String(pgMake.recorded.followups.at(-1)?.content?.[0]?.text ?? pgMake.recorded.followups.at(-1)?.content ?? '');
       assert.match(reawakeText, /【开局快照】/, `裸激活要带开局快照：${reawakeText.slice(0, 200)}`);
       assert.match(reawakeText, /预设刚切换/, '裸激活要保留换装说明句');
       assert.match(reawakeText, /下游A|m1/, '快照里要有换装之前这段会话说过的话');
       const meta2 = pgMake.recorded.created.at(-1).meta;
-      assert.equal(meta2.agentPreset, 'standard', `重开要进 DSH 默认预设：${JSON.stringify(meta2)}`);
-      const notice = pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:preset');
-      assert.ok(notice.length >= 1, '新会话要有 onebot-hub:preset 说明段（m04664）');
-      assert.match(String(notice.at(-1).text), /默认预设/, '说明段要说"切到了默认预设"');
-      assert.equal(pgHub.preset.applied.get('private:10001'), 'default', 'applied 账要记 default');
-      assert.equal(pgHub.preset.sessionPid.get('private:10001'), 'standard', 'sessionPid 要跟着换');
-      assert.equal(pgHub.preset.choice.get('private:10001'), pgHub.preset.windowTicket, '裸激活之后要挂**窗口**而不是回程票（切换自己那次裸激活不算"那一次"，m12814）');
-      // "切到默认"的说明段里也提"这次激活结束后会自动切回"这句话，所以负断言用精简说明段独有的短语。
-      assert.ok(!pgMake.recorded.contexts.some((s) => s?.name === 'onebot-hub:preset' && /大型工具已收起/.test(String(s.text))), '还没切回来，不该出现"精简"说明');
+      assert.equal(meta2.agentPreset, 'onebot-hub-slim', `重开要进内置精简预设：${JSON.stringify(meta2)}`);
+      assert.equal(pgMake.recorded.presetMounts.at(-1).id, 'onebot-hub-slim', 'setup 的 mount 要进内置精简预设');
+      assert.equal(pgHub.preset.applied.get('private:10001'), 'slim', 'applied 账要记 slim');
+      assert.equal(pgHub.preset.sessionPid.get('private:10001'), 'onebot-hub-slim', 'sessionPid 要记活会话的预设');
+      assert.equal(pgHub.preset.choice.get('private:10001'), undefined, '换装落地后点名消费掉');
+      assert.equal(pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:preset').length, 0, '切到精简不需要说明段（m05515）');
 
-      // ③ 窗口覆盖那一次**真实**激活（m12814 立）：老规则"下一次唤醒就回程"会被切换自身那次
-      //    裸激活吃掉，用户切完还没发过一条消息就被弹回精简（真机 m12699 复现两次）。
-      //    所以带新消息的这一轮仍在 default 会话里（resume，不建新会话），
-      //    这一轮结束时窗口**交付**——m12945：交付＝**删票**，不是排回程票。
-      const noticeCount = pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:preset').length;
+      // ③ 同一段会话继续用 slim（resume，不建新会话）。
       await round(2);
-      assert.equal(pgMake.recorded.created.length, baseCreated + 2, '窗口内的那次真实激活是 resume，不建新会话');
-      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'standard', '窗口内仍用 DSH 默认预设');
-      assert.equal(pgHub.preset.choice.get('private:10001'), undefined, '那次真实激活结束后窗口交付（删票，不排回程票）');
-      assert.equal(pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:preset').length, noticeCount, '窗口内不再出现说明段');
-
-      // ③' 会话还活着时**再发一条**，必须还在 default（m12945 用户定案，也是真机那一条）：
-      //     21:12 切 default → 21:14 第一条消息还在 default ✓ → 21:16 第二条消息开出来
-      //     已经是 slim ✗。根因是窗口兑现时排了回程票 '__config__'——它 truthy，
-      //     applyPresetSwitch 下一次唤醒把它当成"点名要切回精简"（desired=slim vs
-      //     live=default）→ 走换装分支交还会话。删票之后这条不再成立。
+      assert.equal(pgMake.recorded.created.length, baseCreated + 2, '同段会话是 resume，不建新会话');
+      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'onebot-hub-slim', '同段会话保持精简');
       await round(3);
-      assert.equal(pgMake.recorded.created.length, baseCreated + 2, '同段会话的第二条消息不许换出新会话（m12945）');
-      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'standard', '同段会话继续用 DSH 默认预设');
-      assert.equal(pgHub.preset.choice.get('private:10001'), undefined, '交付过的窗口不该再留票');
-      assert.equal(pgHub.preset.notice.size, 0, '说明账早就被 setup 取走了');
+      assert.equal(pgMake.recorded.created.length, baseCreated + 2, '同段会话第二条消息也不换会话');
+      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'onebot-hub-slim', '同段会话继续精简');
 
-      // ③'' 回程交给**休眠**本身：回到休眠（代理 retire 清 applied/sessionPid）之后的
-      //      **下一次激活**才建回精简（m12945："等回到休眠后下一次激活再弹回"）。
-      //      这次是 create 而不是换装，但同样是空转录的新会话，开局快照照给——
-      //      freshSession 判定问的是"有没有活会话"，不区分是换装出来的还是休眠后建的。
+      // ④ 回到休眠后的下一次激活按默认档重建（2026-11-12 定：默认档是 DSH 默认预设）。
       await pgHub.mind.pool.retire('private:10001', 'test-preset-dormancy');
       assert.equal(pgHub.preset.applied.size, 0, '休眠清活会话账');
       await round(4);
-      assert.equal(pgMake.recorded.created.length, baseCreated + 3, '休眠后的下一次激活要建新会话（交还 default、重开精简）');
+      assert.equal(pgMake.recorded.created.length, baseCreated + 3, '休眠后的下一次激活要建新会话');
       const meta3 = pgMake.recorded.created.at(-1).meta;
-      assert.equal(meta3.agentPreset, 'onebot-hub-slim', `休眠后的下一次激活要回精简：${JSON.stringify(meta3)}`);
-      assert.equal(pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:preset').length, noticeCount, '回切精简不再出现说明段（m05515）');
-      assert.equal(pgHub.preset.notice.size, 0, '回切后说明账要空（只开全量时才设）');
+      assert.equal(meta3.agentPreset, 'standard', `休眠后的下一次激活回默认预设：${JSON.stringify(meta3)}`);
       const backText = String(pgMake.recorded.followups.at(-1)?.content?.[0]?.text ?? '');
       assert.match(backText, /【开局快照】/, `休眠后建出来的新会话要带开局快照：${backText.slice(0, 200)}`);
       assert.match(backText, /下游A|m[1234]/, '快照里要有换装之前这段会话说过的话');
 
-      // ④ 跨休眠点名仍生效（m04972 揪出的 bug 的回归测试）：点名 → 模拟休眠 retire →
-      //    下一次唤醒照样按点名建 default 会话；**窗口也不随休眠清**（否则跨休眠就白切了）。
+      // ⑤ 已是目标形态时点名：消费点名、同会话裸激活，不重复递快照（m12385）。
+      const followupsBefore = pgMake.recorded.followups.length;
       const q2 = JSON.parse(await def.execute({ preset: 'default' }));
-      assert.equal(q2.preset.queued, 'default', '再点名 default');
-      await pgHub.preset.lastReawake; // 裸激活先落定（换装 + 挂窗口）
-      await pgHub.mind.pool.retire('private:10001', 'test-preset-dormancy-2'); // 模拟休眠
-      assert.equal(pgHub.preset.applied.size, 0, '休眠清活会话账');
-      await round(5);
-      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'standard', '休眠后的那次真实激活仍落在 default（窗口跨休眠不被清）');
-      assert.equal(pgHub.preset.choice.get('private:10001'), undefined, '跨休眠那一次交付窗口（删票）');
-      await round(6);
-      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'standard', '交付后同段会话继续 default（回程交给休眠）');
-      await pgHub.mind.pool.retire('private:10001', 'test-preset-dormancy-3');
-      await round(7);
-      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'onebot-hub-slim', '再休眠一次之后才回精简');
+      assert.equal(q2.preset.queued, 'default', '点名 default');
+      await pgHub.preset.lastReawake;
+      assert.equal(pgMake.recorded.created.length, baseCreated + 3, '已是目标形态不换会话');
+      assert.ok(pgMake.recorded.followups.length > followupsBefore, '同会话裸激活也要真的跑一次');
+      const sameText = String(pgMake.recorded.followups.at(-1)?.content?.[0]?.text ?? '');
+      assert.ok(!sameText.includes('【开局快照】'), `同一段会话的裸激活不许重复递快照：${sameText.slice(0, 200)}`);
+      assert.equal(pgHub.preset.choice.get('private:10001'), undefined, '点名已消费');
 
-      // ⑤ 不认识的档位：不排队、如实说；普通查询响应也带 preset 段（账目诚实）。
+      // ⑥ 不认识的档位：不排队、如实说；普通查询响应也带 preset 段（账目诚实）。
       const q3 = JSON.parse(await def.execute({ preset: 'bogus' }));
       assert.equal(q3.preset.queued, null, '不认识的不许排队');
       assert.match(String(q3.preset.note), /不认识/, '要如实说');
       assert.ok('preset' in JSON.parse(await def.execute({})), '普通查询响应也要带 preset 段');
 
-      // ⑥ 同一段会话里的裸激活**不重复**递快照（m12385）：已是目标形态时点名，applyPresetSwitch
-      //    消费点名就返回，唤醒的是同一段会话——那里的快照早在它自己那一轮给过了。
-      const sameBefore = pgMake.recorded.followups.length;
+      // ⑦ 从默认档再点名 slim 仍然立即换装（状态机可反复用）。
       const q4 = JSON.parse(await def.execute({ preset: 'slim' }));
-      assert.equal(q4.preset.queued, 'slim', '点名 slim（当前就是 slim）');
+      assert.equal(q4.preset.queued, 'slim', '再点名 slim');
+      assert.equal(q4.preset.current, 'default', '当前是 default');
       await pgHub.preset.lastReawake;
-      assert.ok(pgMake.recorded.followups.length > sameBefore, '同会话裸激活也要真的跑一次');
-      const sameText = String(pgMake.recorded.followups.at(-1)?.content?.[0]?.text ?? '');
-      assert.ok(!sameText.includes('【开局快照】'), `同一段会话的裸激活不许重复递快照：${sameText.slice(0, 200)}`);
+      assert.equal(pgMake.recorded.created.length, baseCreated + 4, '换到精简要新建会话');
+      assert.equal(pgMake.recorded.created.at(-1).meta.agentPreset, 'onebot-hub-slim', '换到 slim 后的会话用精简预设');
     } finally {
       pgHub.config.agentPrivates = savedPrivates;
       for (const map of [pgHub.preset.choice, pgHub.preset.applied, pgHub.preset.sessionPid, pgHub.preset.notice]) map.clear();

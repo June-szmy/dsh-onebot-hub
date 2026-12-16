@@ -14,7 +14,7 @@
 
 </div>
 
-> **Fork 说明**：本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，**从上游 `0.12.6` 版本开始**在源码上直接打本地补丁（不再跟随上游 `0.13.x`）。本地改动记录见 [CHANGELOG.md](CHANGELOG.md)。
+> **Fork 说明**：本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，**基于上游 `0.12.6` 独立维护**（不再跟随上游 `0.13.x`）。fork 之后的改动记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)。
 
 > **已经有一个 NoneBot 机器人，又用不上 DSH？**
 > 那这个插件解决不了你的问题——它自己不是聊天机器人，只是把 **DSH agent** 和一个看得见的
@@ -766,7 +766,7 @@ node --import ./test/register-stubs.mjs test/load-check.mjs   # 装配与工具�
 
 ## 更新日志
 
-本 fork 从 **0.12.6** 起在本地打了补丁，本地改动记录见 [CHANGELOG.md](CHANGELOG.md)；下表为上游 0.12.6 及更早版本的更新日志。
+本 fork 基于 **0.12.6** 独立维护，fork 之后的改动记录见 [docs/CHANGELOG.md](docs/CHANGELOG.md)；下表为上游 0.12.6 及更早版本的更新日志。
 
 | 版本 | 要点 |
 | --- | --- |
@@ -792,7 +792,7 @@ node --import ./test/register-stubs.mjs test/load-check.mjs   # 装配与工具�
 
 ## English
 
-> **Fork note:** this repository is forked from upstream at **v0.12.6** and maintained with local patches (it does not follow upstream 0.13.x). See [CHANGELOG.md](CHANGELOG.md) (Chinese) for the local changes.
+> **Fork note:** this repository is forked from upstream at **v0.12.6** and maintained independently (it does not follow upstream 0.13.x). See [docs/CHANGELOG.md](docs/CHANGELOG.md) (Chinese) for changes after the fork.
 
 A DeepSeek Harness plugin that puts DSH on an OneBot v11 bus: LLOneBot / NapCat / go-cqhttp on top, any number of NoneBot or other OneBot implementations below.
 

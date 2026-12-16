@@ -151,6 +151,9 @@ agent 用 `onebot_invoke` / `onebot_relay_probe` 试探下游命令时，注入�
 | `agent.steer` | 开关 | 开 | **激活期插话**：打开时，回合没跑完就来的新消息会直接插进正在进行的回合（模型下一步就能看到）；关掉则排队等这一轮说完再看。 |
 | `agent.tasks.enabled` | 开关 | 开 | **定时任务**：打开后模型可以给自己排提醒（`onebot_task`），到点由枢纽叫醒那个会话，说什么由它自己定。宿主没有 `schedule` 服务时这项无效。 |
 | `agent.tasks.resetEvery` | 数字（次） | 0 | **总机会话轮换**：定时任务共用一个永不回收的总机会话，每次触发上下文都会增长。填 N 表示累计触发 N 次后换一条新会话并把所有排期搬过去；0 = 永不轮换。 |
+| `agent.rotateTurns` | 数字（轮） | 30 | **段内轮换轮数**：普通会话一段内跑满 N 轮就换一段新会话（保持激活状态，清掉软状态）；0 = 不按轮数换。总机会话不轮换。 |
+| `agent.rotateTokens` | 数字（token） | 0 | **段内轮换 token 上限**：段内累计用量（输入 + 缓存 + 输出）达到 N 就换段，与 `rotateTurns` 先到先换；0 = 关闭。 |
+| `agent.replySendNow` | 开关 | 开 | **`onebot_reply` 调用即发**：调用工具时立即发出并回执真实发送结果；关掉退回排队模式（上一批在下次调用时发出、最后一批等回合末）。 |
 | `agent.replyGapMs` | 数字 | 400 | **多条消息的间隔（ms）**：一次 onebot_reply 拆成多条时，条与条之间等这么久（像人在一句句打字）。0 = 连发不带停顿。 |
 | `agent.replyMaxText` | 数字 | 3 | **一次回复最多几条文字**：只限文字消息的条数——图片不占额度（图另有上限）。超出部分不发送，并在工具回执里如实告知模型。 |
 | `agent.replyMaxImages` | 数字 | 9 | **一次回复最多几张图**：图片/表情包的条数上限（每张各自发一条消息）。0 = 不限。 |
@@ -190,6 +193,17 @@ agent 用 `onebot_invoke` / `onebot_relay_probe` 试探下游命令时，注入�
 | `agent.groups[].quota.superuserBypass` | 开关 | 关 | **超管 @ 也照常记**：默认关——超管 @ 不绕过额度；打开后超管 @ 照常调模型（记账照旧）。 |
 
 `agent.privates` 里的 `quota` 结构一模一样。私聊同样支持额度（配在 `agent.privates` 行里）。
+
+## 外部代发（`externalSend.*`）
+
+在宿主 webServer 上挂 `POST /onebot-hub/send`，给没有 `onebot_*` 工具的脚本或会话以插件身份发消息；经这条入口发出的消息照常写时间线（`hub-out`、`refs.external`），受只读闸与会话白名单约束。
+
+| 键 | 类型 | 默认 | 作用 |
+| --- | --- | --- | --- |
+| `externalSend.enabled` | 开关 | 开 | **启用外部代发入口**：关掉后不注册路由。 |
+| `externalSend.token` | 字符串 | 空 | **访问口令**：非空时请求必须带 `x-hub-token` 头（或请求体 `token`），不对返回 401。宿主只监听 127.0.0.1 时留空够用；要开给局域网请填上。 |
+| `externalSend.allow` | 字符串 | [] | **额外目标白名单（JSON 数组）**：允许代发到 `agent.groups` / `agent.privates` 之外的会话键（如 `group:123`、`private:456`）。 |
+| `externalSend.dirs` | 字符串 | [] | **额外图片目录（JSON 数组）**：`images` 中的本地路径只允许落在这些目录或 `<storageDir>/media` 下；URL 与 `base64://` 不受限。 |
 
 ## 能力闸门（谁能写、能不能探测）
 

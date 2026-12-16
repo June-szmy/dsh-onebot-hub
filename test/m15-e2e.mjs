@@ -286,7 +286,7 @@ async function scenarioReply() {
     assert.match(followup, /hub 你在吗/);
     // 批头有绝对日期还不够（那是"凑批时刻"）：消息行自己也要带日期时间（m34049），
     // 否则跨天时模型分不清"08:12 那条"是今天还是昨天。
-    assert.match(followup, /^-\s*\d{2}-\d{2} \d{2}:\d{2} .*hub 你在吗$/m, `新消息行没带日期时间：\n${followup}`);
+    assert.match(followup, /^-\s*\d{2}-\d{2} \d{2}:\d{2}:\d{2} .*hub 你在吗$/m, `新消息行没带日期时间：\n${followup}`);
     assert.match(followup, /【新消息 1 条】会话 group:55555｜现在 \d{4}-\d{2}-\d{2} \d{2}:\d{2}/, '批头保留完整时间戳');
     assert.ok(!followup.includes('【会话卡】'), `用户消息里不该再有会话卡：\n${followup}`);
     assert.ok(followup.length < live.length, `用户消息应当明显短于整份上下文（${followup.length} vs ${live.length}）`);
@@ -339,6 +339,8 @@ async function scenarioReply() {
     assert.ok(!t1.includes('回合中途记下的一句'), '冻结的那份不含刚写的记忆（模型本回合看不到，回执里有）');
   });
   check('投递前解冻后拿到新记忆，且真的重算过一次（m09285）', () => {
+    // 2026-12-13 小切：静态块（含长期/短期记忆）只在段首发一次，写记忆后要清掉静态账才会重给。
+    mind.forgetStaticContext('group:55555');
     mind.invalidateLiveContext('group:55555');
     const t2 = mind.liveContext('group:55555');
     assert.match(t2, /回合中途记下的一句/, '新一轮应当看到上一轮写下的记忆');
@@ -506,10 +508,17 @@ async function scenarioBatchTimeout() {
     assert.equal(sent.length, 0);
   });
 
-  // 上面两轮都没开口 → 连续 2 轮沉默，这一轮结束时就该回休眠
+  // 上面两轮都没开口都还醒着；连续 AWAKE_SILENT_TURNS=5 轮沉默才回休眠
+  check('连续 2 轮没说话还醒着（阈值已调到 5 轮）', () => {
+    assert.equal(mind.wakeStateOf('group:88888').state, 'awake');
+  });
+  for (let i = 0; i < 3; i += 1) {
+    hub.handleUpstreamEvent(groupMessage({ groupId: 88888, messageId: 40024 + i, text: `继续沉默 ${i + 1}` }));
+    await mind.tick(Date.now() + 6000);
+  }
   const st = mind.wakeStateOf('group:88888');
-  check('连续 2 轮没说话 → 回休眠（可解释、有计数）', () => {
-    assert.equal(st.state, 'dormant', `连沉默两轮后应回休眠：${JSON.stringify(st)}`);
+  check('连续 5 轮没说话 → 回休眠（可解释、有计数）', () => {
+    assert.equal(st.state, 'dormant', `连沉默 5 轮后应回休眠：${JSON.stringify(st)}`);
     assert.ok(mind.stats.dormant >= 1);
   });
 
@@ -1928,7 +1937,7 @@ async function scenarioSteerInterject() {
     const second = sent[1].params.message.map((p) => p.data?.text ?? '').join('');
     assert.match(first, /第一批的回复/, `第一批要被第二次调用冲正发出：${first}`);
     assert.match(second, /插话收到/, `插话后的回复最后出站：${second}`);
-    assert.equal(mind.stats.lastTurn?.spokeFrom, 'tool');
+    assert.equal(mind.stats.lastTurn?.spokeFrom, 'tool-now');
   });
   check('插话：窗口与账本不丢账', () => {
     assert.equal(mind.stats.lastTurn?.ok, true, '插话把回合延长了，这一轮仍由主 flush 正常结算');
@@ -2044,7 +2053,7 @@ async function scenarioMultiSteerInterject() {
     assert.match(bodies[1], /插话回复（第 1 批）/);
     assert.match(bodies[2], /插话回复（第 2 批）/);
     assert.match(bodies[3], /插话回复（第 3 批）/);
-    assert.equal(mind.stats.lastTurn?.spokeFrom, 'tool');
+    assert.equal(mind.stats.lastTurn?.spokeFrom, 'tool-now');
   });
   check('多批插话：账目与窗口不丢账，收尾后没有残留在飞', () => {
     assert.equal(mind.stats.lastTurn?.ok, true, '多批插话延长了回合，仍由主 flush 结算一次');

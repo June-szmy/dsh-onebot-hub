@@ -1,32 +1,37 @@
-# dsh-onebot-hub 本地补丁记录（Changelog）
+# dsh-onebot-hub 更新日志（Changelog）
 
-本仓库是 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub) 的 fork，**从上游 `v0.12.6`（commit `b0bcc112`）起**在源码上直接打本地补丁，后续不再跟随上游 `0.13.x`。上游原有更新日志见 [README.md](README.md) 的「更新日志」一节；本文只记 fork 之后的本地改动（新 → 旧）。
+本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，基于上游 `v0.12.6`（commit `b0bcc112`）独立维护，后续不再跟随上游 `0.13.x`。fork 版本号采用 `0.12.6.n`（n 从 1 起递增）。上游原有更新日志见 [README.md](../README.md) 的「更新日志」一节；本文只记录 fork 之后的改动（新 → 旧）。
 
-## 当前补丁文件（相对上游 v0.12.6）
+## 当前改动文件（相对上游 v0.12.6）
 
-| 文件 | 当前本地改动 |
+| 文件 | 当前改动 |
 | --- | --- |
 | `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
-| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本、`sentNow` 结算修复、token 用量累计、`resetContext` |
-| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与改动后清静态账、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
-| `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 记账、`syncFromHost()` 对账、定时提醒到点闸 |
+| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext` |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 读 `sentCount` 记账、`syncFromHost()` 对账、定时提醒到点闸、段内轮换只统计当前总机会话且重建提醒帧统一为 `[定时提醒]` |
 | `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
 | `lib/reply.js` | `resolveQuoteId()` 修复引用回复时间回填为 0 |
 | `lib/client.js` | 设置页新增字段的标签/说明 |
 | `lib/agent/policy.js` | `AWAKE_SILENT_TURNS=5`、轮换 `rotateTurns`/`rotateTokens` 默认值与解析、`segmentTurns`/`segmentTokens`、`outsideSince`/`outsideCapped` |
-| `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理） |
+| `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理）、`#adoptLive()` 满载时保护刚领养的会话不被淘汰 |
 | `lib/stamp.js` | `mdhms`/`hms`/`fulls` 秒级时间戳 |
-| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口 |
-| `lib/memory/assembler.js` | `renderWindow` 秒级时间、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`） |
+| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录） |
+| `lib/memory/assembler.js` | `renderWindow` 秒级时间、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`）、人物卡精简模式补 `at` 修复事实排序 |
 | `lib/memory/digest.js` | `renderDigest` 秒级时间 |
-| `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`） |
-| `lib/memory/receipt.js`（新增） | `onebot_memory` 回执的前后差异计算（只回本次改动） |
+| `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`）、宿主 `attachments` 登记收紧到 `maxBytes` 以内 |
+| `lib/memory/receipt.js`（新增） | `onebot_memory` 回执的前后差异计算（只回本次改动）；拆出 `staticShifted`（仅长期/短期记忆序号前移）供清账使用 |
 
-另有 **不在补丁集但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
+另有 **不在上表但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
 
 ---
 
 ## 2026-12-16
+
+### 代码逻辑审查修复（10 项）
+
+- 修复核心链路的 10 项逻辑问题，涉及 `lib/mind.js`、`lib/memory/receipt.js`、`lib/tasks.js`、`lib/memory/assembler.js`、`lib/agent/pool.js`、`lib/external-send.js`、`lib/media.js`、`lib/index.js` 共 8 个源码文件。
+- 详见 [logic-fixes-2026-12-16.md](logic-fixes-2026-12-16.md)。
 
 ### `onebot_memory` 回执瘦身 + 写记忆不再每次重发整份 live 上下文
 
@@ -82,7 +87,7 @@
 
 ## 2026-12-03
 
-### hub 依赖改为 `link:` 源码目录（本地补丁进入源码树）
+### hub 依赖改为 `link:` 源码目录（改动进入源码树）
 
 - 从 `file:*.tgz`（解包成 `node_modules` 实心目录，任何 `pnpm install` 都会覆盖补丁）迁到 `link:F:/.../dsh-plugins/dsh-onebot-hub` + Junction；补丁直接写在源码目录，`pnpm install` 不再冲掉。运行时依赖装在源码目录自己的 `node_modules`，`.npmrc` 写 `legacy-peer-deps=true`，`package-lock.json` 同步。
 - 验证：`pnpm install` 后源码树哈希全不变；模拟装其他插件后补丁副本 0 不一致；模块解析与 `lib/index.js` 整入口加载成功。

@@ -1,6 +1,6 @@
 {
   "name": "dsh-onebot-hub",
-  "version": "0.12.6",
+  "version": "0.12.6.1",
   "description": "OneBot v11 hub for DeepSeek Harness: connects to an upstream OneBot v11 implementation (forward WebSocket client) and serves/dials downstream bot implementations with the same protocol, relaying events and actions verbatim so DSH can observe every message and learn how each downstream bot is used.",
   "type": "module",
   "keywords": [
@@ -102,5 +102,8 @@
     "test:probe": "node test/client-probe.mjs",
     "test:load": "node --import ./test/register-stubs.mjs test/load-check.mjs",
     "test:e2e": "node test/hub-e2e.mjs"
+  },
+  "devDependencies": {
+    "@deepseek-ai/schemastery": "3.18.4"
   }
 }

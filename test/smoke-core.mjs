@@ -410,9 +410,9 @@ t('每条消息行都带日期和时间（只有 HH:MM 分不清跨天）', () =
   }];
   const win = renderWindow(events, { selfId: 20002000 });
   // 显示名口径（`m15264`）：昵称 + QQ 号，群名片只作同群附注。
-  assert.match(win, /^01-09 08:12 小明\(10001\)：你还在吗$/m, `窗口行没带日期：\n${win}`);
+  assert.match(win, /^01-09 08:12:00 小明\(10001\)：你还在吗$/m, `窗口行没带日期：\n${win}`);
   const card = renderDigest(buildDigest(events));
-  assert.match(card, /^- 01-09 08:12 小明\(10001\)：你还在吗$/m, `会话卡行没带日期：\n${card}`);
+  assert.match(card, /^- 01-09 08:12:00 小明\(10001\)：你还在吗$/m, `会话卡行没带日期：\n${card}`);
   const resumed = { ...buildDigest(events), resumed: true, savedAt: at };
   assert.match(renderDigest(resumed), /重启前留下的那一份，01-09 08:12 为止/, '读回的旧事要标出隔了多久');
 });

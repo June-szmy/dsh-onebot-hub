@@ -68,12 +68,12 @@ function makeHub({ groups = { '833194406': {} }, privates = {}, upstreamType = '
       pool: { async retire() { return {}; } },
     },
     scheduleSvc: {
-      async create(sessionId, req) {
+      async create(req, sessionId) {
         calls.created.push({ sessionId, req });
         return { id: `sch_${calls.created.length}`, scheduledAt: '2026-10-29T00:00:00.000Z' };
       },
-      async delete({ sessionId, id }) {
-        calls.deleted.push({ sessionId, id });
+      async edit({ id, action }) {
+        calls.deleted.push({ sessionId: '', id, action });
         return { id, deleted: true };
       },
     },
@@ -97,22 +97,22 @@ check('when：四种写法都认，且各自映射到宿主的字段', () => {
   const at = parseWhen('at:2026-11-01T08:00', now);
   assert.equal(at.ok, true);
   assert.equal(at.when.kind, 'at');
-  assert.match(at.host.at, /^2026-1[01]/);
+  assert.match(at.host.timing.at, /^2026-1[01]/);
   assert.equal(at.label, '2026-11-01 08:00');
 
   const after = parseWhen('after:3600', now);
   assert.equal(after.ok, true);
-  assert.equal(after.host.after_seconds, 3600);
+  assert.equal(after.host.timing.after_seconds, 3600);
   assert.equal(after.label, '1 小时后');
 
   const every = parseWhen('every:600', now);
-  assert.equal(every.host.every_seconds, 600);
+  assert.equal(every.host.timing.every_seconds, 600);
   assert.equal(every.label, '每 10 分钟');
 
   const daily = parseWhen('every:daily@08:00', now);
   assert.equal(daily.ok, true);
-  assert.equal(daily.host.daily.time, '08:00');
-  assert.ok(daily.host.daily.time_zone, 'daily 必须带时区（宿主不收无时区的 daily）');
+  assert.equal(daily.host.timing.daily.time, '08:00:00');
+  assert.ok(daily.host.timing.daily.time_zone, 'daily 必须带时区（宿主不收无时区的 daily）');
 });
 
 check('when：写错就说清错在哪，不猜', () => {
@@ -164,14 +164,15 @@ asyncCheck('create：成功时排期落在总机会话上，selector 就是 when
   assert.equal(r.wakes, 'group:833194406', '不写 target 就叫醒创建它的会话');
   assert.equal(calls.created.length, 1);
   assert.equal(calls.created[0].sessionId, 'onebot-hub:tasks');
-  assert.equal(calls.created[0].req.daily.time, '08:00');
+  assert.equal(calls.created[0].req.timing.daily.time, '08:00:00');
   assert.equal(
     calls.created[0].req.prompt,
     '[定时提醒]',
     '宿主那句只留标记：枢纽靠 schedule_id 认任务，写指令只会让总机会话真去调',
   );
-  assert.equal(store.list().length, 1);
-  assert.equal(store.list()[0].prompt, '提醒大家交周报', '存的是正文，不是提醒帧');
+  assert.deepEqual(calls.created[0].req.target, { kind: 'session', sessionId: 'onebot-hub:tasks' });
+  assert.equal((await store.list()).length, 1);
+  assert.equal((await store.list())[0].prompt, '提醒大家交周报', '存的是正文，不是提醒帧');
 });
 
 asyncCheck('create：target 不在名单里就拒（源头拦住，别等到点才发现）', async () => {
@@ -196,7 +197,7 @@ asyncCheck('同一次到点被看见两次也只叫醒一次（宿主会发两�
   const { hub, calls, storage } = makeHub();
   const store = new TaskStore({ storage, hub });
   const t = await store.create({ title: '复测', prompt: '报到', when: 'after:20', createdBy: 'group:833194406' });
-  const saved = store.all().find((x) => x.id === t.id);
+  const saved = (await store.all()).find((x) => x.id === t.id);
   // 真机上 `agent/inbox/spliced` 与 `user/message` 会先后到，枢纽两条都会处理（`m36360`）
   const [a, b] = await Promise.all([
     store.fireBySchedule(saved.scheduleId),
@@ -233,7 +234,7 @@ asyncCheck('fire：只有总机会话能调；普通会话调会被告知用 cre
   assert.equal(calls.woke.length, 1);
   assert.equal(calls.woke[0].target, 'group:833194406');
   assert.match(calls.woke[0].opts.text, /交周报提醒|t/);
-  assert.equal(store.list()[0].lastResult, '静默', '目标没说话时记"静默"，不记失败');
+  assert.equal((await store.list())[0].lastResult, '静默', '目标没说话时记"静默"，不记失败');
 });
 
 asyncCheck('fire：60 秒内重复触发返回 already（不报错，免得模型开始"想办法"）', async () => {
@@ -271,13 +272,16 @@ check('scheduleReminderOf：认得出宿主注入的 [SCHEDULE REMINDER]', () =>
       ],
     },
   };
-  assert.deepEqual(scheduleReminderOf(ev), { scheduleId: 'schedule-2b0e4b8e-54c3-4eb0-bbc5-814d22f919f4' });
+  assert.deepEqual(scheduleReminderOf(ev), {
+    scheduleId: 'schedule-2b0e4b8e-54c3-4eb0-bbc5-814d22f919f4',
+    scheduleIds: ['schedule-2b0e4b8e-54c3-4eb0-bbc5-814d22f919f4'],
+  });
   // inbox/spliced 那种嵌套形态也认
   const spliced = {
     type: 'agent/inbox/spliced',
     data: { inserted: [{ content: [{ type: 'text', text: '[SCHEDULE REMINDER]\nschedule_id_json: "schedule-x1"' }] }] },
   };
-  assert.deepEqual(scheduleReminderOf(spliced), { scheduleId: 'schedule-x1' });
+  assert.deepEqual(scheduleReminderOf(spliced), { scheduleId: 'schedule-x1', scheduleIds: ['schedule-x1'] });
   assert.equal(scheduleReminderOf({ type: 'user/message', data: { content: [{ type: 'text', text: '普通消息' }] } }), null);
   assert.equal(scheduleReminderOf({ type: 'tool/call', data: {} }), null);
   assert.equal(scheduleReminderOf(null), null);
@@ -287,7 +291,7 @@ asyncCheck('fireBySchedule：按 scheduleId 找回任务并投递（枢纽自己
   const { hub, calls, storage } = makeHub();
   const store = new TaskStore({ storage, hub });
   const t = await store.create({ title: '早安', prompt: '说句早安', when: 'every:600', createdBy: 'group:833194406' });
-  const saved = store.all().find((x) => x.id === t.id);
+  const saved = (await store.all()).find((x) => x.id === t.id);
   assert.ok(saved.scheduleId, 'create 之后要记住 scheduleId');
   const r = await store.fireBySchedule(saved.scheduleId);
   assert.equal(r.ok, true);
@@ -307,13 +311,13 @@ asyncCheck('fire：目标叫不醒时记失败并如实返回（不假装成功�
   const r = await store.fire(t.id, { caller: TASK_SESSION_KEY });
   assert.equal(r.ok, false);
   assert.match(r.error, /没成功/);
-  assert.match(store.list()[0].lastResult, /失败/);
+  assert.match((await store.list())[0].lastResult, /失败/);
 });
 
 asyncCheck('fire：目标那一轮还没结束时不干等（真机上挂 140 秒被宿主判 aborted）', async () => {
   const { hub, storage } = makeHub();
   // 模拟"目标会话正在对话中，reawake 排队等它落定"
-  hub.mind.reawake = () => new Promise((r) => setTimeout(() => r({ woke: true }), 60_000));
+  hub.mind.reawake = () => new Promise(() => {});
   const store = new TaskStore({ storage, hub });
   const t = await store.create({ title: 't', prompt: 'x', when: 'every:600', createdBy: 'group:833194406' });
   const started = Date.now();
@@ -322,7 +326,7 @@ asyncCheck('fire：目标那一轮还没结束时不干等（真机上挂 140 �
   assert.equal(r.ok, true, '排队中也要算投递成功，不能报失败');
   assert.equal(r.queued, true);
   assert.ok(spent < 20_000, `fire 不该干等，实际等了 ${spent}ms`);
-  assert.match(store.list()[0].lastResult, /已投递/);
+  assert.match((await store.list())[0].lastResult, /已投递/);
 });
 
 asyncCheck('remove：本地记录与宿主排期一起删；宿主那边没有也算成功', async () => {
@@ -333,10 +337,10 @@ asyncCheck('remove：本地记录与宿主排期一起删；宿主那边没有�
   assert.equal(r.ok, true);
   assert.equal(r.hostDeleted, true);
   assert.equal(calls.deleted.length, 1);
-  assert.equal(store.list().length, 0);
+  assert.equal((await store.list()).length, 0);
 
   const t2 = await store.create({ title: 't2', prompt: 'x', when: 'every:600', createdBy: 'group:833194406' });
-  hub.scheduleSvc.delete = async ({ id }) => ({ id, deleted: false });
+  hub.scheduleSvc.edit = async ({ id }) => ({ id, deleted: false });
   const r2 = await store.remove(t2.id);
   assert.equal(r2.ok, true, '宿主里已经没有了，本地记录仍要能清掉');
   assert.equal(r2.hostDeleted, false);
@@ -347,12 +351,12 @@ asyncCheck('remove：宿主删除抛错时别删本地记录（否则排期还�
   const { hub, storage } = makeHub();
   const store = new TaskStore({ storage, hub });
   const t = await store.create({ title: 't', prompt: 'x', when: 'every:600', createdBy: 'group:833194406' });
-  hub.scheduleSvc.delete = async () => {
+  hub.scheduleSvc.edit = async () => {
     throw new Error('宿主忙');
   };
   const r = await store.remove(t.id);
   assert.equal(r.ok, false);
-  assert.equal(store.list().length, 1, '记录必须留着，还能再删一次');
+  assert.equal((await store.list()).length, 1, '记录必须留着，还能再删一次');
 });
 
 asyncCheck('总机会话的 id 钉死并跨重启复用（宿主的排期绑着它）', async () => {
@@ -385,7 +389,7 @@ asyncCheck('resetEvery：触发够数就换会话，排期整体搬过去，旧�
   assert.equal(rebuilt.length, 2, '两条任务都要搬到新会话上');
   assert.ok(rebuilt.every((c) => c.sessionId === store.sessionId));
   assert.equal(calls.deleted.length, 2, '旧排期要删掉，否则同一任务两边各响');
-  assert.equal(store.list().every((t) => t.fireCount === 0), true, '计数器归零');
+  assert.equal((await store.list()).every((t) => t.fireCount === 0), true, '计数器归零');
 });
 
 asyncCheck('resetEvery：搬迁中途失败就整体回滚，旧会话继续用（宁可上下文涨，不能丢任务）', async () => {
@@ -393,14 +397,14 @@ asyncCheck('resetEvery：搬迁中途失败就整体回滚，旧会话继续用�
   const store = new TaskStore({ storage, hub, resetEvery: 1 });
   const a = await store.create({ title: 'a', prompt: 'pa', when: 'every:600', createdBy: 'group:833194406' });
   const real = hub.scheduleSvc.create;
-  hub.scheduleSvc.create = async (sessionId, req) => {
+  hub.scheduleSvc.create = async (req, sessionId) => {
     if (String(sessionId).includes('.r')) throw new Error('宿主拒绝');
-    return real(sessionId, req);
+    return real(req, sessionId);
   };
   const r = await store.fire(a.id, { caller: TASK_SESSION_KEY });
   assert.equal(r.ok, true, '触发本身是成功的，只是轮换失败');
   assert.equal(store.sessionId, 'onebot-hub:tasks', '要退回旧会话');
-  assert.equal(store.list().length, 1, '任务不能丢');
+  assert.equal((await store.list()).length, 1, '任务不能丢');
   assert.equal(calls.deleted.length, 0, '一条新排期都没建成，就没有要回滚的');
 });
 
@@ -412,7 +416,7 @@ asyncCheck('落盘：重启用 load() 读回任务与计数器（否则每次重
   const again = new TaskStore({ storage, hub });
   const info = again.load();
   assert.equal(info.tasks, 1);
-  const [restored] = again.list();
+  const [restored] = await again.list();
   assert.equal(restored.id, t.id);
   assert.equal(restored.prompt, 'pa');
   assert.equal(restored.fireCount, 1);
