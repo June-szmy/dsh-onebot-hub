@@ -1,6 +1,6 @@
 # dsh-onebot-hub 更新日志（Changelog）
 
-本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，基于上游 `v0.12.6`（commit `b0bcc112`）独立维护，后续不再跟随上游 `0.13.x`。fork 版本号采用 `0.12.6.n`（n 从 1 起递增）。上游原有更新日志见 [README.md](../README.md) 的「更新日志」一节；本文只记录 fork 之后的改动（新 → 旧）。
+本仓库 fork 自 [Funny1Potato/dsh-onebot-hub](https://github.com/Funny1Potato/dsh-onebot-hub)，基于上游 `v0.12.6`（commit `b0bcc112`）独立维护，后续不再跟随上游 `0.13.x`。fork 版本号采用严格 SemVer 三段式（当前 `0.12.7`）；宿主 DSH `0.3.0-rc.3` 起内置 pnpm `11.28.5` 会校验 `package.json` 版本号，不再接受 `0.12.6.1` 这种四段写法。上游原有更新日志见 [README.md](../README.md) 的「更新日志」一节；本文只记录 fork 之后的改动（新 → 旧）。
 
 ## 当前改动文件（相对上游 v0.12.6）
 
@@ -25,6 +25,13 @@
 另有 **不在上表但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
 
 ---
+
+## 2026-12-17
+
+### 版本号 `0.12.6.1` → `0.12.7`（严格 SemVer）
+
+- 宿主升级到 DSH `0.3.0-rc.3` 后内置 pnpm 升到 `v11.28.5`，对 `package.json` 的 SemVer 校验变严，四段式 `0.12.6.1` 不再被接受；版本号改为 `0.12.7`。
+- `package-lock.json` 同步为 `0.12.7`。
 
 ## 2026-12-16
 
