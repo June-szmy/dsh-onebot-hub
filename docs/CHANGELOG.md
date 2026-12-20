@@ -41,7 +41,7 @@
   - `lib/reply.js`：`resolveQuoteId` → `resolveQuoteRef`。只认 `t…`；`timeline.byId` 命中的条目 id 必须等于该引用号（不能再借 `byId` 认 message_id）；再核对当前会话、上游 `message_id`、12 小时时效、可选 `quote_expect` 原文包含；任一不过都不挂引用（消息照发，回执说明）。**删除短号模糊匹配与 ≥8 位原样放行**。
   - `lib/index.js`：两个 `onebot_reply` 的参数改为 `quote_ref` + `quote_expect`，两条发送路径共用 `resolveQuoteRef`；带引用的成功回执回显 `describeQuoteTarget`（会话版）/ JSON `quote`（直发版）；`onebot_timeline` 的紧凑条目新增 `quoteRef`，并在工具说明里指路。
 - **测试**：`test/reply.mjs` 29 条（新增 4 条引用用例）、`test/smoke-core.mjs` 107 条、`test/load-check.mjs` 97/97、`test/m15-e2e.mjs` 236/236；`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261220-quote.log`）。覆盖：正确 `t…` → 真实 `message_id`、QQ 号/message_id/短号拒绝、跨会话/无 message_id/超时/`quote_expect` 不匹配拒绝、批行与窗口都挂引用号、回执回显，以及图片占位符去重。
-- **未验 / 生效条件**：改的是 hub 源码，**待六月重启 DSH 宿主**后新会话才拿到新 guidance 与工具 schema；重启后另需在真实群聊里实发一条带引用消息确认。12 小时是保守上限，不等于 QQ 客户端的过期时间。
+- **已验（2026-12-20 21:42，重启后）**：21:32:46 宿主重启，`startup.log` 本地 21:32:46.602 `apply:done`。21:42:31 六月在 `private:791625996` 发「引用修了，你引用一下我这条消息」；新会话上下文里这行是 `... 〔引用号 t1kb94d〕`。模型实际调 `onebot_reply`：`{"text":"收到，引用确实挂上了","quote_ref":"t1kb94d","quote_expect":"引用修了"}`；21:42:38 发出，回执 `已发出 1/1 条（21:42:38），消息号 -1513459669。引用 → 六月(791625996) · 12-20 21:42:31：引用修了，你引用一下我这条消息（t1kb94d）`。出站 `send_msg` 的 `reply.data.id = -1713786695`，正是入站那条的 `message_id`（timeline 入站 `t1kb94d` → 出站 `t1lbel7`）；六月截图里 QQ 客户端显示了原消息引用块。**已验**。12 小时仍是保守上限，不等于客户端过期时间的承诺。
 
 ### 生图引导写死「没找到第三方生图工具」：工具清单读法 + 引导现算
 
