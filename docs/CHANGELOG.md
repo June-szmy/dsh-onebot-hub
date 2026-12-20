@@ -27,6 +27,19 @@
 
 ---
 
+## 2026-12-21
+
+### 收紧引用提示词：平时不引用，只在被 @ 或内容明确相关时引用
+
+- **背景**：12-20 晚引用修好并实机验证后，群里接话几乎每次都带引用，过于频繁。六月定：**一般情况下不用引用功能**，只在两类场景用——被某人 @ 后，引用该消息并 @ 某人回复；提及的内容明确与某条消息有关联时，引用该消息回复。
+- **改法（只动提示词，解析逻辑没动）**：
+  - `lib/mind.js` 的 `DEFAULT_GUIDANCE`：删掉 12-20 的两条长引用说明，压成两条——①「平时不引用」的两种场景；② 真要引用时 `quote_ref` 只抄消息行尾 `〔引用号 t…〕`、不要填 `message_id`/QQ 号/旧短号。不再把 `quote_expect` 写进每轮 guidance。引用相关两条 257 → 167 字（−90）。
+  - `lib/reply.js`：缩短 `quote_ref` / `quote_expect` 参数说明（去掉与 guidance 重复的校验兜底描述）；`lib/index.js` 的 `onebot_timeline` 说明缩成「近期可引用的条目带 `quoteRef`，可填 onebot_reply 的 `quote_ref`」。
+  - `test/load-check.mjs`：guidance 断言锁定「平时不引用 / 两种场景 / quote_expect 不再出现在 guidance」。
+  - **mnemon 热记忆**：按六月要求删掉 12-21 那条「QQ 群接话别每条都带引用：只有别人 @ 我时再用引用，平时接话不带…」——被本轮 prompt 取代，避免重复注入。删除回执 success，entryCount 40（2026-12-20T17:15:10.801Z committed）。
+- **验证**：`node --check lib/mind.js lib/reply.js lib/index.js test/load-check.mjs` 通过；`npm test` 全套退出码 0（load-check 97/97；log `default-workspace\tmp\hub-test-20261221-quote-prompt.log`）。
+- **生效**：改的是 hub 源码 / guidance，**待六月重启 DSH**；重启后看新会话是否按「平时不引用」执行。
+
 ## 2026-12-20
 
 ### 引用改成 hub 发的 quote_ref：消息行挂引用号，只按时间线 id 解析，回执回显引用对象

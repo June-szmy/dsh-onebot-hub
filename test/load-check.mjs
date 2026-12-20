@@ -1826,13 +1826,18 @@ async function runAsyncChecks() {
       DEFAULT_GUIDANCE.includes('调用的那一刻消息就进 QQ') && DEFAULT_GUIDANCE.includes('按调用顺序到达'),
       'guidance 要写清调用即发、多次调用按顺序到达，否则模型不敢分批发',
     );
-    // 2026-12-20：引用改为抄 hub 发的引用号；每轮 guidance 要说清怎么填、怎么核对。
+    // 2026-12-21：引用机制已稳，但用得太频繁；guidance 只说场景 + 极简怎么填。
     assert.ok(
-      DEFAULT_GUIDANCE.includes('quote_ref')
+      DEFAULT_GUIDANCE.includes('平时不引用')
+        && DEFAULT_GUIDANCE.includes('只在两种情况下引用')
+        && DEFAULT_GUIDANCE.includes('被某人 @ 后')
+        && DEFAULT_GUIDANCE.includes('引用他那条并 @ 他回复')
+        && DEFAULT_GUIDANCE.includes('内容明确与某条消息有关')
+        && DEFAULT_GUIDANCE.includes('quote_ref')
         && DEFAULT_GUIDANCE.includes('〔引用号 t…〕')
-        && DEFAULT_GUIDANCE.includes('quote_expect')
+        && !DEFAULT_GUIDANCE.includes('quote_expect')
         && !DEFAULT_GUIDANCE.includes('quote_message_id'),
-      'guidance 要写明引用只抄消息行尾的引用号，并提供 quote_expect 原文核对',
+      'guidance 要写明平时不引用、只在被 @ 或内容明确相关时引用，以及引用号怎么填',
     );
     // 读上下文的判据（`m25796` 用户要求、`m25810` 定稿行文）：先滤掉自己发过的消息再看，
     // 滤掉之后群友之间还聊得通 → 那不是冲你来的。这是"别把别人的话题读成对自己的回应"的
