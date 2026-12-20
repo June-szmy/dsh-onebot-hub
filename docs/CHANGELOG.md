@@ -53,7 +53,7 @@
   - 修正文案：`lib/client.js` 的 `agent.keepTools` 设置说明、`docs/config.md` 同项、`lib/index.js` 的 schema 注释与 `onebot_tools` 工具说明（不再说「默认保留……常用原生工具 / 其余全局大件默认遮掉」和「slim 只留 11 个原生工具」）；`README.md`「预设自带的原生工具」改为默认 standard 预设、slim 只挂 6 个原生工具插件（`dsh-tool-fs` 自带 write/edit/apply_patch，不是 11 个的封闭清单）。
 - **测试（`test/load-check.mjs`）**：假件拆 `globalToolSchemas`（无 scope）与 `agentToolSchemas`（getAll(agent)）两层；imageGen setup 用例断言 deny 只含全局层非白名单（task_board_create、dbhub_list_sources），不含 read/write/subagent/web_search/skill/wait_agent；`onebot_tools` 用例断言全局清单不混入预设 skill/write；两个用例都先 retire 避免上一轮 rec / 旧 deny 混入。
 - **验证**：`node --check`（lib/index.js、lib/client.js、test/load-check.mjs）通过；load-check **96/96**；`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261220-2.log`）。
-- **生效**：**待六月再重启 DSH 宿主**。按 12-20 12:49 那套工具算，重启后同群 standard 的请求头应从 76 回到 97（107 − 10 个该遮的全局层工具）；`onebot_tools` 的 knownCount/allowedCount 也回到只数全局层。
+- **已验（2026-12-20 14:29）**：宿主 14:26 重启加载 `548ae01` 后，14:29:15 新 `private:791625996` 会话（standard）的 `request/header.tools` = **97**（比 12:49 的 107 正好少 10 个该遮的全局层：dbhub 4、canvas 2、decompose_image_layers、find_inspiration、reconcile_runtime、load_workspace_dependencies；21 个预设工具都回来了，含 skill/write/edit/wait_agent/workflow 等）。该会话实际调用 `onebot_tools{list:true}` 回 restricted:true / allowedCount 34 / knownCount 48 / canEnable 14（全是全局层工具，不含 onebot_* 或预设工具）；imagegen 引导仍是正引导，模型最后报「97」。
 
 ## 2026-12-17
 
