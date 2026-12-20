@@ -85,7 +85,8 @@ import {
   renderParams,
   splitCommand,
 } from '../lib/learn.js';
-import { Mind, mediaTag } from '../lib/mind.js';
+import { Mind, formatBatchLine } from '../lib/mind.js';
+import { QUOTE_REF_MAX_AGE_MS, quoteRefOf, quoteRefTag } from '../lib/quote-ref.js';
 import { mergePolicyMode, resolveAgentPolicy, sessionAllowlistOff, sessionOverrideOf } from '../lib/agent/policy.js';
 import { canRead, describeReadScope, parseTrustedPrivates } from '../lib/read-scope.js';
 
@@ -1699,19 +1700,46 @@ t('段 → 人话：@换称呼、引用带原文、媒体带 durable ref', () =>
   assert.match(describeEvent(memeEvent, { describing: true }), /还在看/);
 });
 
-t('图消息在批里带短标识（`m24656`）：同一分钟两张图不再长得一模一样', () => {
-  const mk = (mid, media, extra = {}) => ({ ts: 1_700_000_000_000, text: '[图片]', refs: { message_id: mid, media }, ...extra });
-  // 真机那两条：16:04/16:06 的图消息批行都是 `- 10-24 16:06 某人(945126014)：[图片]`，
-  // 逐字相同，模型于是把新图判成"上一条的重复送达"，那张图一个字都没回。
-  assert.equal(mediaTag(mk('-1589196849', ['m112'])), ' #196849');
-  assert.equal(mediaTag(mk('856180595', ['m112'])), ' #180595');
-  assert.notEqual(mediaTag(mk('-1589196849', ['m112'])), mediaTag(mk('856180595', ['m112'])), '两条必须能区分');
-  // 没图的消息不加：文字消息靠内容本身就能区分，每行挂 id 只是噪声。
-  assert.equal(mediaTag(mk('856180595', [])), '');
-  assert.equal(mediaTag(mk('856180595', undefined)), '');
-  assert.equal(mediaTag({ ts: 1, text: '纯文字', refs: { message_id: '9' } }), '');
-  // 批条目带 `live`（真身）时照样读得到（批行正文优先取 live，标识也一样）。
-  assert.equal(mediaTag({ ts: 1, text: '[图片]', live: { refs: { message_id: '-1589196849', media: ['m112'] } } }), ' #196849');
+t('每条消息行带引用号（t…）：带图/纯文字、批行/窗口一样，旧 #短号退场', () => {
+  const NOW = 1_800_000_000_000;
+  const mk = (id, mid, extra = {}) => ({
+    id,
+    ts: NOW - 1000,
+    direction: 'upstream-in',
+    linkId: 'up:1',
+    kind: 'message',
+    sessionKey: 'group:1',
+    actor: { user_id: 10001, nickname: '小明' },
+    text: '在吗',
+    refs: { message_id: mid },
+    ...extra,
+  });
+  const e = mk('trefabc', '-1589196849');
+  assert.equal(quoteRefOf(e, { now: NOW }), 'trefabc');
+  assert.equal(quoteRefTag(e, { now: NOW }), ' 〔引用号 trefabc〕');
+  const line = formatBatchLine(e, { now: NOW });
+  assert.match(line, /^\- .*小明\(10001\)：在吗\s+〔引用号 trefabc〕$/);
+  assert.ok(!line.includes('#196849'), '旧媒体短号不该再出现在行里');
+
+  // 纯文字与带图都带号；两条自己的号不同，模型不用再抄上游的 message_id。
+  const e2 = mk('trefabd', '856180595', {
+    text: '[图片]',
+    refs: { message_id: '856180595', media: ['m112'] },
+  });
+  assert.match(formatBatchLine(e2, { now: NOW }), /\[图片\]\s+〔引用号 trefabd〕$/);
+
+  // 批条目真身在 `live` 上（下游消息的文本是快照）：id 与正文都取真身。
+  const wrap = { ts: NOW - 1000, direction: 'upstream-in', text: '旧文本', actor: e.actor, refs: {}, live: e };
+  assert.equal(quoteRefOf(wrap, { now: NOW }), 'trefabc');
+  assert.match(formatBatchLine(wrap, { now: NOW }), /在吗\s+〔引用号 trefabc〕$/);
+
+  // 没有时间线 id（只有 message_id）或没有上游 message_id 的不发号。
+  assert.equal(quoteRefOf({ ts: NOW, text: '纯文字', refs: { message_id: '9' } }, { now: NOW }), '');
+  assert.equal(quoteRefOf(mk('trefabc', null), { now: NOW }), '');
+  // 超过时效的不发号（旧消息留在上下文里，但不能再引）。
+  assert.equal(quoteRefOf(e, { now: NOW + QUOTE_REF_MAX_AGE_MS + 1 }), '');
+  // 最近窗口用同一套号。
+  assert.match(renderWindow([e], { selfId: 20002000, now: NOW }), /小明\(10001\)：在吗\s+〔引用号 trefabc〕$/m);
 });
 
 t('官方通道：问"这个人是谁"在本地答，不下发（m72338）', async () => {
@@ -3539,7 +3567,9 @@ t('发出去的图片/表情包在快照里留痕：占位符带上时间线编�
   cards.note(rows[0]);
   const card = renderDigest(cards.digestFor('group:55555'));
   assert.match(card, new RegExp(`我：\\[图片\\]〔${id}〕`), '会话卡里要看得见发过图');
-  assert.match(renderWindow(rows, {}), new RegExp(`我：\\[图片\\]〔${id}〕`), '窗口里也要看得见');
+  const imgWindow = renderWindow(rows, {});
+  assert.match(imgWindow, new RegExp(`我：\\[图片\\]\\s*〔引用号 ${id}〕`), '窗口里也要看得见');
+  assert.equal(imgWindow.split(id).length - 1, 1, '占位符自带的旧内嵌号要摘掉，别和引用号重复成两个 id');
 
   // 表情包：占位符带的是表情包 id（图片段里只剩本地路径，memeId 到不了出站那层）。
   const meme = composeReply({ memes: [{ id: 'meme_bigfish', file: 'D:/tmp/b.png' }] });

@@ -1424,6 +1424,9 @@ check('onebot_timeline / onebot_reply 形状', () => {
   const replyTool = hubTools().find((t) => t.name === 'onebot_reply');
   assert.ok(timelineTool.parameters.limit, '缺 limit 参数声明');
   assert.ok(replyTool.parameters.text, '缺 text 参数声明');
+  assert.ok(replyTool.parameters.quote_ref, '缺 quote_ref 参数声明（模型只抄 hub 发的引用号）');
+  assert.ok(replyTool.parameters.quote_expect, '缺 quote_expect 参数声明（可选的原文核对）');
+  assert.equal(replyTool.parameters.quote_message_id, undefined, '旧的 quote_message_id 不能再出现在模型工具面上');
 });
 
 await checkAsync('onebot_reply：默认调用即发；sendNow:false 退回会话缓冲（m06083）', async () => {
@@ -1467,6 +1470,45 @@ await checkAsync('onebot_reply：默认调用即发；sendNow:false 退回会话
   });
   const r4 = await failTool.execute({ text: '甲' });
   assert.match(r4, /\*\*没发全\*\*：已发出 0\/2 条，第 1 条失败（retcode -1935986436）/, `失败回执要如实：${r4}`);
+});
+
+await checkAsync('onebot_reply：quote_ref 换成真实 message_id，成功回执回显引用对象；数字 message_id 不放行', async () => {
+  const NOW = Date.now();
+  const entry = {
+    id: 'tqref01',
+    ts: NOW - 1000,
+    direction: 'upstream-in',
+    sessionKey: 'group:55555',
+    actor: { user_id: 10001, nickname: '小明' },
+    text: '今晚吃啥',
+    refs: { message_id: '-576179185' },
+  };
+  const sent = [];
+  const hub = {
+    media: null,
+    memes: { pathOf: () => null },
+    timeline: { byId: (key) => (key === 'tqref01' || key === '-576179185' ? entry : null) },
+  };
+  const tool = makeReplyTool(new ReplyBuffer(), hub, () => {}, {
+    deliverNow: async (candidate) => {
+      sent.push(candidate);
+      return { status: 'ok', sentCount: 1, total: 1, results: [{ messageId: '42' }] };
+    },
+  });
+  const ok = await tool.execute({ text: '回你', quote_ref: 'tqref01', quote_expect: '今晚' });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].quote, '-576179185', '出站第一段必须换成上游真实 message_id');
+  assert.match(ok, /引用 → 小明\(10001\) · .*：今晚吃啥（tqref01）/, `回执要回显实际引用对象：${ok}`);
+
+  const bad = await tool.execute({ text: '回你', quote_ref: '-576179185' });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].quote, null, '裸 message_id 不能再放行');
+  assert.match(bad, /没挂引用/, `引用被拿掉要说出来：${bad}`);
+  assert.match(bad, /不是引用号/);
+
+  const mismatch = await tool.execute({ text: '回你', quote_ref: 'tqref01', quote_expect: '明晚吃鱼' });
+  assert.equal(sent[2].quote, null, 'quote_expect 对不上就不挂引用');
+  assert.match(mismatch, /quote_expect 和被引消息原文对不上/);
 });
 
 check('onebot_invoke 能在工具层指定说话人 user_id，并明说换账号可能换结果', () => {
@@ -1784,12 +1826,13 @@ async function runAsyncChecks() {
       DEFAULT_GUIDANCE.includes('调用的那一刻消息就进 QQ') && DEFAULT_GUIDANCE.includes('按调用顺序到达'),
       'guidance 要写清调用即发、多次调用按顺序到达，否则模型不敢分批发',
     );
-    // 2026-12-17：引用又出现 1970-01-01 08:00——行尾 #短号不是引用 id 这条要进每轮 guidance。
+    // 2026-12-20：引用改为抄 hub 发的引用号；每轮 guidance 要说清怎么填、怎么核对。
     assert.ok(
-      DEFAULT_GUIDANCE.includes('quote_message_id')
-        && DEFAULT_GUIDANCE.includes('完整 `message_id`')
-        && DEFAULT_GUIDANCE.includes('`#123456` 只是媒体消息的短标识'),
-      'guidance 要写明引用用完整 message_id、行尾 # 短号不是引用 id',
+      DEFAULT_GUIDANCE.includes('quote_ref')
+        && DEFAULT_GUIDANCE.includes('〔引用号 t…〕')
+        && DEFAULT_GUIDANCE.includes('quote_expect')
+        && !DEFAULT_GUIDANCE.includes('quote_message_id'),
+      'guidance 要写明引用只抄消息行尾的引用号，并提供 quote_expect 原文核对',
     );
     // 读上下文的判据（`m25796` 用户要求、`m25810` 定稿行文）：先滤掉自己发过的消息再看，
     // 滤掉之后群友之间还聊得通 → 那不是冲你来的。这是"别把别人的话题读成对自己的回应"的
@@ -2094,6 +2137,8 @@ async function runAsyncChecks() {
     const originalMedia = hub.media;
     const originalUpstream = hub.upstream;
     const calls = [];
+    // 只数 send_msg：别的前置/异步调用也会命中这个假上游（换 global 上游时仍可能发生）。
+    const sends = () => calls.filter((c) => c.action === 'send_msg');
     try {
       // 换一个"媒体库"：find 一问就有 blob——真实例里这是 #resolveMedia 落地后的产物；
       // 再换一个"上游"：直发版会真的 request，正好拿它验收出站的段长什么样。
@@ -2108,9 +2153,13 @@ async function runAsyncChecks() {
       const t = hubDirectReply();
       // m32420 起「一次调用发多条」：文字一条 + 图各一条 = 2 次 send_msg。
       await t.execute({ text: '看这个', images: ['hub-media:abc123'], group_id: '55555' });
-      const segs = calls.at(-1)?.params?.message ?? [];
-      assert.equal(calls.length, 2, '文字一条、图一条');
-      assert.match(calls[0]?.params?.message?.[0]?.data?.text ?? '', /^看这个$/, '第一条是那句文字');
+      const segs = sends().at(-1)?.params?.message ?? [];
+      assert.equal(
+        sends().length,
+        2,
+        `文字一条、图一条；实际 ${sends().length} 次`,
+      );
+      assert.match(sends()[0]?.params?.message?.[0]?.data?.text ?? '', /^看这个$/, '第一条是那句文字');
       assert.equal(
         segs.some((s) => s.type === 'image' && s.data?.file === 'D:\\fake\\blobs\\abc123.png'),
         true,
@@ -2119,13 +2168,13 @@ async function runAsyncChecks() {
       assert.equal(segs.some((s) => String(s.data?.file ?? '').startsWith('hub-media:')), false, 'hub-media 引用不能原样出站');
       // 对象形式：只换 file 字段，其余保留
       await t.execute({ text: '', images: [{ file: 'hub-media:abc123', summary: '说明' }], group_id: '55555' });
-      assert.equal(calls.length, 3, '纯图只发一条');
+      assert.equal(sends().length, 3, '纯图只发一条');
       // 修1 的否命题：失效引用当场报错——不能排队一条/发出一条注定 failed 的消息
       await assert.rejects(
         () => t.execute({ text: 'x', images: ['hub-media:deadbeef'], group_id: '55555' }),
         /图片引用不可用：hub-media:deadbeef/,
       );
-      assert.equal(calls.length, 3, '报错的这一次不能真的发出去');
+      assert.equal(sends().length, 3, '报错的这一次不能真的发出去');
     } finally {
       hub.media = originalMedia;
       hub.upstream = originalUpstream;

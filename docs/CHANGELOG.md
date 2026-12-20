@@ -7,17 +7,18 @@
 | 文件 | 当前改动 |
 | --- | --- |
 | `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
-| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext` |
-| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单分层读（全局层：无 scope 的 `tools.getAll()`；当前可见：`tools.getAll(agent)`；兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext`、引用号行尾与 guidance |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单分层读（全局层：无 scope 的 `tools.getAll()`；当前可见：`tools.getAll(agent)`；兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 `quote_ref`/`quote_expect` 与回执回显、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
 | `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 读 `sentCount` 记账、`syncFromHost()` 对账、定时提醒到点闸、段内轮换只统计当前总机会话且重建提醒帧统一为 `[定时提醒]` |
 | `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
-| `lib/reply.js` | `resolveQuoteId()` 修复引用回复时间回填为 0 |
+| `lib/reply.js` | `resolveQuoteRef()`：只认 hub 的 `t…` 引用号，核对会话/时效/原文摘录后映射上游 `message_id`；`quote_ref` / `quote_expect` schema |
+| `lib/quote-ref.js`（新增） | 引用号（时间线 `t…` id）生成、12 小时时效、目标摘要；`quoteRefTag()` 行尾标签、`stripCarrierRef()` 去重 |
 | `lib/client.js` | 设置页新增字段的标签/说明 |
 | `lib/agent/policy.js` | `AWAKE_SILENT_TURNS=5`、轮换 `rotateTurns`/`rotateTokens` 默认值与解析、`segmentTurns`/`segmentTokens`、`outsideSince`/`outsideCapped` |
 | `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理）、`#adoptLive()` 满载时保护刚领养的会话不被淘汰 |
 | `lib/stamp.js` | `mdhms`/`hms`/`fulls` 秒级时间戳 |
 | `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录） |
-| `lib/memory/assembler.js` | `renderWindow` 秒级时间、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`）、人物卡精简模式补 `at` 修复事实排序 |
+| `lib/memory/assembler.js` | `renderWindow` 秒级时间与消息行尾引用号、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`）、人物卡精简模式补 `at` 修复事实排序 |
 | `lib/memory/digest.js` | `renderDigest` 秒级时间 |
 | `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`）、宿主 `attachments` 登记收紧到 `maxBytes` 以内 |
 | `lib/memory/receipt.js`（新增） | `onebot_memory` 回执的前后差异计算（只回本次改动）；拆出 `staticShifted`（仅长期/短期记忆序号前移）供清账使用 |
@@ -27,6 +28,20 @@
 ---
 
 ## 2026-12-20
+
+### 引用改成 hub 发的 quote_ref：消息行挂引用号，只按时间线 id 解析，回执回显引用对象
+
+- **现象**：12-17 把提示词改成「填完整 message_id」之后，12-17～12-20 的 15 条带引用 hub-out 里仍有 2 条明显错：`446234858` 是毛宝的 QQ 号（时间线里没有这条 message_id），`576179185` 是老大 `/new` 那条的 message_id、却拿去引「26年36周」的提问（随后撤回重发）。更早 12-16 还有一次把老大 QQ 号 `1557232156` 当引用 id；截图里的「原消息已过期」没有定位到唯一一条，但假号/过期号都可能被客户端这样显示。
+- **根因**：
+  - 上下文里只有带图消息挂 `#末6位`，普通文字消息没有可用引用号；要用就得再调 `onebot_timeline` 抄十几位 `refs.message_id`。这个号与 QQ 号、群号长得一样，模型手滑抄错时旧解析器的兜底又恰好放行。
+  - `resolveQuoteId` 第③条对「≥8 位、时间线查不到」的数字**原样放行**；第①条又把 `t…` 时间线 id 当合法值，与提示词「`t…` 不能当引用 id」相反；成功回执没有回显引用了谁。
+- **改法**：
+  - 新增 `lib/quote-ref.js`：`quoteRefOf()` 只给「时间线内部 id 是 `t…`、有上游 `message_id`、ts 在 12 小时内」的条目发引用号；`quoteRefTag()` 输出 ` 〔引用号 t…〕`；`quoteTargetView()` / `describeQuoteTarget()` 生成「谁 · 时间 · 原文前 30 字（t…）」。`stripCarrierRef()` 把出站图片占位符里旧的 `〔t…〕` 摘掉，避免同一行重复。
+  - `lib/mind.js`：`formatBatchLine` 删掉 `mediaTag` 的 `#末6位`，每条可引用消息行尾统一挂引用号；`DEFAULT_GUIDANCE` 改成 `quote_ref`，并新增 `quote_expect` 原文核对说明。`lib/memory/assembler.js` 的 `renderWindow` 同一口径。
+  - `lib/reply.js`：`resolveQuoteId` → `resolveQuoteRef`。只认 `t…`；`timeline.byId` 命中的条目 id 必须等于该引用号（不能再借 `byId` 认 message_id）；再核对当前会话、上游 `message_id`、12 小时时效、可选 `quote_expect` 原文包含；任一不过都不挂引用（消息照发，回执说明）。**删除短号模糊匹配与 ≥8 位原样放行**。
+  - `lib/index.js`：两个 `onebot_reply` 的参数改为 `quote_ref` + `quote_expect`，两条发送路径共用 `resolveQuoteRef`；带引用的成功回执回显 `describeQuoteTarget`（会话版）/ JSON `quote`（直发版）；`onebot_timeline` 的紧凑条目新增 `quoteRef`，并在工具说明里指路。
+- **测试**：`test/reply.mjs` 29 条（新增 4 条引用用例）、`test/smoke-core.mjs` 107 条、`test/load-check.mjs` 97/97、`test/m15-e2e.mjs` 236/236；`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261220-quote.log`）。覆盖：正确 `t…` → 真实 `message_id`、QQ 号/message_id/短号拒绝、跨会话/无 message_id/超时/`quote_expect` 不匹配拒绝、批行与窗口都挂引用号、回执回显，以及图片占位符去重。
+- **未验 / 生效条件**：改的是 hub 源码，**待六月重启 DSH 宿主**后新会话才拿到新 guidance 与工具 schema；重启后另需在真实群聊里实发一条带引用消息确认。12 小时是保守上限，不等于 QQ 客户端的过期时间。
 
 ### 生图引导写死「没找到第三方生图工具」：工具清单读法 + 引导现算
 

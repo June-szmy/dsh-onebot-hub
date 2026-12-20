@@ -11,7 +11,15 @@
 
 import assert from 'node:assert/strict';
 
-import { ReplyBuffer, composeReply, describePlanIssues, describeReply, resolvePartsMedia } from '../lib/reply.js';
+import {
+  ReplyBuffer,
+  composeReply,
+  describePlanIssues,
+  describeReply,
+  resolvePartsMedia,
+  resolveQuoteRef,
+} from '../lib/reply.js';
+import { QUOTE_REF_MAX_AGE_MS, describeQuoteTarget } from '../lib/quote-ref.js';
 
 // ---- 用例收集（与仓库其它测试同形）--------------------------------------------
 
@@ -276,6 +284,87 @@ t('describeReply：多条时标出条数，长度仍然有上限', () => {
   const multi = describeReply({ text: '短', messages: [{ kind: 'text' }, { kind: 'image' }], images: [{ file: 'a' }] });
   assert.match(multi, /共 2 条/);
   assert.ok(describeReply({ text: 'x'.repeat(100) }).length <= 60);
+});
+
+// ---- 引用号（quote_ref）解析 ---------------------------------------------------
+
+const quoteHub = (NOW, patch = {}) => {
+  const entry = {
+    id: 'tqabc1',
+    ts: NOW - 60_000,
+    direction: 'upstream-in',
+    sessionKey: 'group:55555',
+    actor: { user_id: 10001, nickname: '小明' },
+    text: '今晚吃啥',
+    refs: { message_id: '-576179185' },
+    ...patch,
+  };
+  return {
+    entry,
+    // 模拟 Timeline.byId：时间线 id 和 message_id 都能查——所以解析器不仅要查得到，
+    // 还必须确认命中的是 id 那一种（不能再把数字 message_id 当引用）。
+    hub: { timeline: { byId: (key) => (key === entry.id || String(entry.refs?.message_id ?? '') === key ? entry : null) } },
+  };
+};
+
+t('quote_ref：只认 t… 引用号，映射回真实 message_id，并回显引用对象', () => {
+  const NOW = 1_800_000_000_000;
+  const { hub, entry } = quoteHub(NOW);
+  const ok = resolveQuoteRef(hub, 'tqabc1', { sessionKey: 'group:55555', now: NOW });
+  assert.equal(ok.id, '-576179185');
+  assert.equal(ok.ref, 'tqabc1');
+  assert.equal(ok.note, '');
+  assert.equal(ok.target.who, '小明(10001)');
+  assert.equal(ok.target.ref, 'tqabc1');
+  assert.equal(ok.target.text, '今晚吃啥');
+  assert.match(describeQuoteTarget(ok.target), /^引用 → 小明\(10001\) · \d\d-\d\d \d\d:\d\d:\d\d：今晚吃啥（tqabc1）$/, '回执要写清引用了谁、何时、哪句原文');
+  assert.equal(resolveQuoteRef(hub, 'TQABC1', { sessionKey: 'group:55555', now: NOW }).id, '-576179185', '大小写宽容，仍按 t… id 查');
+});
+
+t('quote_ref：message_id / QQ 号 / 旧短号 / 查无此号都不放行（删掉 ≥8 位原样放行）', () => {
+  const NOW = 1_800_000_000_000;
+  const { hub } = quoteHub(NOW);
+  for (const bad of ['-576179185', '576179185', '1557232156', '196849', '0', '#196849']) {
+    const r = resolveQuoteRef(hub, bad, { sessionKey: 'group:55555', now: NOW });
+    assert.equal(r.id, '', `${bad} 不该被当成引用号`);
+    assert.equal(r.target, null);
+    assert.match(r.note, /没挂引用/);
+    assert.match(r.note, /不是引用号/);
+  }
+  const unknown = resolveQuoteRef(hub, 'tnoSuch1', { sessionKey: 'group:55555', now: NOW });
+  assert.equal(unknown.id, '');
+  assert.match(unknown.note, /找不到这条/);
+});
+
+t('quote_ref：跨会话、没有 message_id、超过时效都拒绝；quote_expect 对不上也拒绝', () => {
+  const NOW = 1_800_000_000_000;
+  const { hub, entry } = quoteHub(NOW);
+  assert.match(
+    resolveQuoteRef(hub, 'tqabc1', { sessionKey: 'group:99999', now: NOW }).note,
+    /不属于当前会话/,
+  );
+  assert.match(
+    resolveQuoteRef(hub, 'tqabc1', {
+      sessionKey: 'group:55555',
+      now: NOW + QUOTE_REF_MAX_AGE_MS + 1,
+    }).note,
+    /原消息已过期|超过 /,
+  );
+  const noMid = quoteHub(NOW, { refs: { message_id: null } });
+  assert.match(resolveQuoteRef(noMid.hub, 'tqabc1', { sessionKey: 'group:55555', now: NOW }).note, /没有上游 message_id/);
+  const good = resolveQuoteRef(hub, 'tqabc1', { sessionKey: 'group:55555', now: NOW, quoteExpect: '今晚' });
+  assert.equal(good.id, '-576179185');
+  const wrong = resolveQuoteRef(hub, 'tqabc1', { sessionKey: 'group:55555', now: NOW, quoteExpect: '明晚吃鱼' });
+  assert.equal(wrong.id, '');
+  assert.match(wrong.note, /quote_expect 和被引消息原文对不上/);
+  assert.equal(entry.refs.message_id, '-576179185', '解析不改时间线条目');
+});
+
+t('quote_ref：回执摘要只截原文前 30 字，长消息不整条灌回去', () => {
+  const NOW = 1_800_000_000_000;
+  const { hub } = quoteHub(NOW, { text: '鲸'.repeat(40) });
+  const r = resolveQuoteRef(hub, 'tqabc1', { sessionKey: 'group:55555', now: NOW });
+  assert.equal(r.target.text, `${'鲸'.repeat(30)}…`);
 });
 
 // ---- 汇总 ---------------------------------------------------------------------
