@@ -8,7 +8,7 @@
 | --- | --- |
 | `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
 | `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext` |
-| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单改 `tools.getAll(agent)`（兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
 | `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 读 `sentCount` 记账、`syncFromHost()` 对账、定时提醒到点闸、段内轮换只统计当前总机会话且重建提醒帧统一为 `[定时提醒]` |
 | `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
 | `lib/reply.js` | `resolveQuoteId()` 修复引用回复时间回填为 0 |
@@ -25,6 +25,23 @@
 另有 **不在上表但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
 
 ---
+
+## 2026-12-20
+
+### 生图引导写死「没找到第三方生图工具」：工具清单读法 + 引导现算
+
+- **症状**：`imageGen.engine=plugin`、配置 `enabled: true` 时，模型工具面里已有 `generate_image` / `edit_image`，系统提示 `onebot-hub:imagegen` 却写着「当前会话没找到第三方生图工具……这个会话没有生图能力」。
+- **根因（两层）**：
+  1. **DSH 0.3.0-rc.3 的 `ctx.tools` 没有 `schemas()`**：`ToolsService.prototype` 只有 `getAll` / `get` 等，宿主自己读可见工具用 `tools.getAll(agent)`（`dsh-tools/src/step.ts`、`dsh-cordis-host-runner/src/inspect-providers.ts`）。hub 的 `globalToolNames()` 只读 `agentCtx.tools.schemas()`，真宿主上恒为 `[]`；测试假件提供了 `schemas()`，所以测试一直绿。连带影响：`defaultToolDeny` / `pluginImageTools` / `pluginMemeTools` / `pluginTtsTools` 与 `onebot_tools` 的清单都拿不到真实工具名，工具面遮罩实际没有生效。
+  2. **引导文本在 setup 时只算了一次**：`onebot-hub:imagegen` 的 `text` 是 setup 时拼好的字符串，`generate_image` 若晚于 setup 注册（宿主 `mount()` 返回后预设子插件仍可继续注册，web_search 已有先例），提示词就永久停在「没找到」分支。宿主 `PromptContext.text` 支持函数，每次装配与 `refreshContext` 都会重新求值（`liveContext` 已经这么用）。
+- **改动（`lib/index.js`）**：
+  - 新增 `toolAgents` WeakMap 与 `toolListOf(agentCtx)`：`tools.schemas()` 存在时走旧路，否则走 `tools.getAll(scope)`。`wrapSetup(agentKey, setup, pid)` 改为 `async (agentCtx, agent)`，在 setup 前记下宿主第二参数 Agent（`agentCtx` 的 scope 键就是它）；`globalToolNames`、`onebot_tools` 的 `capture` 与 `described` 都改读 `toolListOf`。
+  - `onebot-hub:imagegen` 的 `text` 改为函数，每次装配现算 `pluginImageTools(agentCtx)`；现算抛错只记日志并返回空文本，不拖垮整次 prompt 装配。
+- **验证**：
+  - 读安装包的 `@deepseek-ai/dsh-tools`：`ToolsService.prototype.schemas` 为 `undefined`，`getAll` 在列；`dsh-agent-loop` 的 `setup?.(agent.ctx, agent)` 与 `createScope(loopCtx, this)` 印证 scope 键是 Agent。
+  - `test/load-check.mjs` 假件改为宿主形状（去掉 `schemas()`、`getAll(scope)` 并记录 scope），假 `agents.create/resume` 给 setup 传 `handle.agent`；原 imageGen 用例改读函数文本，新增「setup 后清单先无生图工具 → 现算返回没找到；随后加入 `generate_image` / `edit_image` → 再算返回正引导」用例。
+  - `node --check lib/index.js test/load-check.mjs` 通过；`node --import ./test/register-stubs.mjs test/load-check.mjs` 96/96；`npm test` 全套退出码 0。
+- **生效**：**待重启 DSH 宿主**。重启后 `defaultToolDeny` 将按既有 `keepTools` / 默认遮罩真正生效（之前 `globalToolNames` 恒空 → `deny=[]`）。
 
 ## 2026-12-17
 

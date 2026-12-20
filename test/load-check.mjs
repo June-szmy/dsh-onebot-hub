@@ -125,8 +125,12 @@ function fakeAgentCtx(recorded, opts = {}) {
         }
         return () => {};
       },
-      // 全局工具视图（globalToolNames 读它）：用例往 recorded.agentToolSchemas 里塞假清单。
-      schemas: () => recorded?.agentToolSchemas ?? [],
+      // 0.3.0-rc.3 宿主形状：tools 上没有 schemas()，工具清单走 getAll(scope)，scope 键是 Agent。
+      // 用例往 recorded.agentToolSchemas 里塞假清单；scope 记下来，验证 setup 把第二个参数传进来了。
+      getAll: (scope) => {
+        if (recorded && Array.isArray(recorded.toolGetAllScopes)) recorded.toolGetAllScopes.push(scope);
+        return recorded?.agentToolSchemas ?? [];
+      },
       // restrict(filter) 的调用记录（applyToolDeny 走它）——遮罩名单/生图工具放行的断言看这里。
       restrict: (filter = {}) => {
         recorded?.agentRestricts?.push(filter ?? null);
@@ -179,6 +183,8 @@ function makeCtx(extraServices = {}) {
     followups: [],
     /** 假 agent 作用域的全局工具清单（用例自己塞）与 restrict(filter) 的调用记录。 */
     agentToolSchemas: null,
+    /** tools.getAll(scope) 收到的 scope（真实宿主是 setup 的第二个参数 Agent）。 */
+    toolGetAllScopes: [],
     agentRestricts: [],
     /** m10863：会话装配（setup）里注册的工具定义与指导段（用例经 probeHub 取）。 */
     agentTools: [],
@@ -283,7 +289,7 @@ function makeCtx(extraServices = {}) {
         return () => {};
       },
       // plugin 生图引擎用例：给 ctx 一份全局工具清单（extras.toolsSchemas）。
-      ...(extraServices.toolsSchemas ? { schemas: () => extraServices.toolsSchemas } : {}),
+      ...(extraServices.toolsSchemas ? { getAll: () => extraServices.toolsSchemas } : {}),
     },
     webServer: {
       registerUpgrade(route) {
@@ -333,14 +339,16 @@ function makeCtx(extraServices = {}) {
           agents: {
             create(input) {
               recorded.created.push(input);
-              input.setup?.(fakeAgentCtx(recorded));
-              return handle(input.sessionId);
+              const created = handle(input.sessionId);
+              input.setup?.(fakeAgentCtx(recorded), created.agent);
+              return created;
             },
             resume(input) {
               recorded.resumed.push(input);
               if (recorded.resumeError) return Promise.reject(new Error(recorded.resumeError));
-              input.setup?.(fakeAgentCtx(recorded));
-              return handle(input.resumeSessionId);
+              const resumed = handle(input.resumeSessionId);
+              input.setup?.(fakeAgentCtx(recorded), resumed.agent);
+              return resumed;
             },
           },
           agentDefaultModel: {
@@ -2953,10 +2961,15 @@ async function runAsyncChecks() {
       });
       const r = await pgHub.mind.flush('private:10001', { reason: 'test-plugin-setup' });
       assert.equal(r.woke, true, `要真的唤醒一次：${r.reason}`);
-      const section = pgMake.recorded.contexts.find((s) => s?.name === 'onebot-hub:imagegen');
+      const section = pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:imagegen').at(-1);
       assert.ok(section, 'setup 要挂 onebot-hub:imagegen 引导段');
-      assert.match(String(section.text), /generate_image/, '引导段要点名第三方工具');
-      assert.match(String(section.text), /onebot_reply/, '引导段要教 onebot_reply 发图');
+      const imagegenText = () => String(typeof section.text === 'function' ? section.text() : section.text);
+      assert.match(imagegenText(), /generate_image/, '引导段要点名第三方工具（宿主 0.3 的 tools.getAll(scope) 路径）');
+      assert.match(imagegenText(), /onebot_reply/, '引导段要教 onebot_reply 发图');
+      assert.ok(
+        pgMake.recorded.toolGetAllScopes.some((scope) => scope && typeof scope === 'object'),
+        'setup 要把宿主第二个参数 Agent 当 scope 传给 tools.getAll(scope)',
+      );
       const denyFilter = pgMake.recorded.agentRestricts.at(-1);
       assert.ok(denyFilter && Array.isArray(denyFilter.deny), 'setup 要真的应用遮罩名单');
       assert.ok(denyFilter.deny.includes('task_board_create') && denyFilter.deny.includes('subagent'), '第三方大件要被遮');
@@ -2966,6 +2979,28 @@ async function runAsyncChecks() {
     } finally {
       pgHub.config.agentPrivates = savedPrivates;
       pgMake.recorded.agentToolSchemas = null;
+    }
+  });
+
+  await checkAsync('imageGen engine=plugin：引导文本每次装配现算，setup 后晚注册的生图工具也能认出来', async () => {
+    const section = pgMake.recorded.contexts.filter((s) => s?.name === 'onebot-hub:imagegen').at(-1);
+    assert.ok(section, '先有 setup 挂上的引导段');
+    assert.equal(typeof section.text, 'function', '引导文本必须动态求值（不能 setup 时写死）');
+    const saved = pgMake.recorded.agentToolSchemas;
+    try {
+      pgMake.recorded.agentToolSchemas = [{ name: 'read', description: '读文件' }];
+      assert.match(String(section.text()), /没找到第三方生图工具/, '快照里没有时给"没找到"');
+      pgMake.recorded.agentToolSchemas = [
+        { name: 'generate_image', description: '第三方生图' },
+        { name: 'edit_image', description: '第三方改图' },
+        { name: 'read', description: '读文件' },
+      ];
+      const later = String(section.text());
+      assert.match(later, /generate_image/);
+      assert.match(later, /edit_image/);
+      assert.doesNotMatch(later, /没找到第三方生图工具/);
+    } finally {
+      pgMake.recorded.agentToolSchemas = saved;
     }
   });
 
