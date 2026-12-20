@@ -8,7 +8,7 @@
 | --- | --- |
 | `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
 | `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext` |
-| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单改 `tools.getAll(agent)`（兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单分层读（全局层：无 scope 的 `tools.getAll()`；当前可见：`tools.getAll(agent)`；兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 schema、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
 | `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 读 `sentCount` 记账、`syncFromHost()` 对账、定时提醒到点闸、段内轮换只统计当前总机会话且重建提醒帧统一为 `[定时提醒]` |
 | `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
 | `lib/reply.js` | `resolveQuoteId()` 修复引用回复时间回填为 0 |
@@ -42,6 +42,18 @@
   - `test/load-check.mjs` 假件改为宿主形状（去掉 `schemas()`、`getAll(scope)` 并记录 scope），假 `agents.create/resume` 给 setup 传 `handle.agent`；原 imageGen 用例改读函数文本，新增「setup 后清单先无生图工具 → 现算返回没找到；随后加入 `generate_image` / `edit_image` → 再算返回正引导」用例。
   - `node --check lib/index.js test/load-check.mjs` 通过；`node --import ./test/register-stubs.mjs test/load-check.mjs` 96/96；`npm test` 全套退出码 0。
 - **生效**：**待重启 DSH 宿主**。重启后 `defaultToolDeny` 将按既有 `keepTools` / 默认遮罩真正生效（之前 `globalToolNames` 恒空 → `deny=[]`）。
+
+### 修正：hub 的全局遮罩只认全局层（`getAll(agent)` 误遮 21 个 standard 预设工具）
+
+- **怎么发现的**：2026-12-20 13:00 更新到 DSH 0.3.0-rc.4 并重启后复验：13:05:30 的新 hub 会话里 `onebot-hub:imagegen` 已是正引导（generate_image / generate_images / edit_image），工具表 107 → 76。但对比同群 `standard` 预设前后请求头，少的 31 个里只有 10 个是该遮的全局层工具（dbhub 4、canvas 2、decompose_image_layers、find_inspiration、reconcile_runtime、load_workspace_dependencies）；另外 21 个是 standard 预设自带的 `skill`、`write`、`edit`、`apply_patch`、`schedule_*` 4 个、`create_goal/get_goal/update_goal`、`wait_agent`、`list_agents`、`send_message`、`list_subagent_models`、`subagent_fork`、`workflow`、`ask_user_question`、`cordis_inspect`、`present`、`plugin_manager`。
+- **根因**：上一条的 `globalToolNames()` 改成 `getAll(agent)`。它返回的是 agent 能看见的**全部**（global + standard 预设层 + own 的 `onebot_*`），`defaultToolDeny` 却把它当全局层来算；`tools.restrict` 对预设祖先层同样生效 → 预设工具按 keepTools 被误遮。与 hub 自己 `onebot_tools` 文案/注释的「遮罩只管全局层，预设大件遮罩管不到，只有 preset 换档能切」相反。
+- **改动（`lib/index.js`）**：
+  - `toolListOf(agentCtx, { scoped })` 分两路：默认无 scope 的 `tools.getAll()` = 全局层（遮罩 / `onebot_tools` 清单 / `defaultToolDeny` 用）；`{scoped:true}` 传 setup 二参的 Agent → `getAll(agent)`（只用于「这个会话现在能用什么」的第三方生图/语音/表情探测与 `onebot-hub:imagegen` 现算）。老宿主有 `schemas()` 仍走旧路。
+  - 新增 `scopedToolNames()`；`pluginImageTools` / `pluginMemeTools` / `pluginTtsTools` 改用它；`globalToolNames()`、`applyToolDeny` 过滤、`onebot_tools` 的 capture / described 继续用全局层，恢复只数全局的口径。
+  - 修正文案：`lib/client.js` 的 `agent.keepTools` 设置说明、`docs/config.md` 同项、`lib/index.js` 的 schema 注释与 `onebot_tools` 工具说明（不再说「默认保留……常用原生工具 / 其余全局大件默认遮掉」和「slim 只留 11 个原生工具」）；`README.md`「预设自带的原生工具」改为默认 standard 预设、slim 只挂 6 个原生工具插件（`dsh-tool-fs` 自带 write/edit/apply_patch，不是 11 个的封闭清单）。
+- **测试（`test/load-check.mjs`）**：假件拆 `globalToolSchemas`（无 scope）与 `agentToolSchemas`（getAll(agent)）两层；imageGen setup 用例断言 deny 只含全局层非白名单（task_board_create、dbhub_list_sources），不含 read/write/subagent/web_search/skill/wait_agent；`onebot_tools` 用例断言全局清单不混入预设 skill/write；两个用例都先 retire 避免上一轮 rec / 旧 deny 混入。
+- **验证**：`node --check`（lib/index.js、lib/client.js、test/load-check.mjs）通过；load-check **96/96**；`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261220-2.log`）。
+- **生效**：**待六月再重启 DSH 宿主**。按 12-20 12:49 那套工具算，重启后同群 standard 的请求头应从 76 回到 97（107 − 10 个该遮的全局层工具）；`onebot_tools` 的 knownCount/allowedCount 也回到只数全局层。
 
 ## 2026-12-17
 

@@ -125,10 +125,13 @@ function fakeAgentCtx(recorded, opts = {}) {
         }
         return () => {};
       },
-      // 0.3.0-rc.3 宿主形状：tools 上没有 schemas()，工具清单走 getAll(scope)，scope 键是 Agent。
-      // 用例往 recorded.agentToolSchemas 里塞假清单；scope 记下来，验证 setup 把第二个参数传进来了。
+      // 0.3.0-rc.3+ 宿主形状：tools 没有 schemas()。两条 getAll 视图要分清：
+      //   getAll()（无 scope） = 全局层；getAll(scope=Agent) = 这个 agent 能看见的全部（含预设层/own）。
+      // 用例分别往 recorded.globalToolSchemas / agentToolSchemas 塞假清单；scope 记下来，
+      // 验证 setup 把第二个参数传进来了。
       getAll: (scope) => {
         if (recorded && Array.isArray(recorded.toolGetAllScopes)) recorded.toolGetAllScopes.push(scope);
+        if (scope === undefined) return recorded?.globalToolSchemas ?? recorded?.agentToolSchemas ?? [];
         return recorded?.agentToolSchemas ?? [];
       },
       // restrict(filter) 的调用记录（applyToolDeny 走它）——遮罩名单/生图工具放行的断言看这里。
@@ -181,7 +184,9 @@ function makeCtx(extraServices = {}) {
     wsCreates: [],
     /** 喂给 agent 的用户消息（`followup` 的实参）——批量渲染/补描的断言都看这里。 */
     followups: [],
-    /** 假 agent 作用域的全局工具清单（用例自己塞）与 restrict(filter) 的调用记录。 */
+    /** 假全局层工具（无 scope 的 getAll() 读）——遮罩名单只从这里算。null 回退 agentToolSchemas。 */
+    globalToolSchemas: null,
+    /** 假 agent 可见工具（getAll(agent) 读，含预设层/own）；restrict 不会让假件变少。 */
     agentToolSchemas: null,
     /** tools.getAll(scope) 收到的 scope（真实宿主是 setup 的第二个参数 Agent）。 */
     toolGetAllScopes: [],
@@ -2945,12 +2950,25 @@ async function runAsyncChecks() {
     const savedPrivates = pgHub.config.agentPrivates;
     pgHub.config.agentPrivates = { ...savedPrivates, 10001: {} };
     try {
-      pgMake.recorded.agentToolSchemas = [
+      // 全局层（hub 遮罩只该看它）：dbhub / task_board 这类不在白名单里、该遮；generate_image 该留。
+      pgMake.recorded.globalToolSchemas = [
         { name: 'generate_image', description: '第三方生图' },
-        { name: 'read', description: '读文件' },
         { name: 'task_board_create', description: '任务板' },
-        { name: 'subagent', description: '子代理' },
+        { name: 'dbhub_list_sources', description: '数据库工具' },
       ];
+      // agent 可见层：global + standard 预设层。这些预设工具不在全局视图里，hub 的全局遮罩不该碰。
+      pgMake.recorded.agentToolSchemas = [
+        ...pgMake.recorded.globalToolSchemas,
+        { name: 'read', description: '读文件' },
+        { name: 'write', description: '写文件' },
+        { name: 'subagent', description: '子代理' },
+        { name: 'web_search', description: '网搜' },
+        { name: 'skill', description: '技能' },
+        { name: 'wait_agent', description: '等子代理' },
+      ];
+      // 先把上一轮用例留下的活会话收掉：这里要验的是「按这份 globalToolSchemas 新算出来的名单」，
+      // 不 retire 的话 flush 复用上一次 setup 的 rec 与旧 deny 名单，验不到这次设的全局视图。
+      await pgHub.mind.pool.retire('private:10001', 'test-plugin-setup-reset');
       pgHub.mind.noteDownstreamSend({
         sessionKey: 'private:10001',
         action: 'send_msg',
@@ -2968,16 +2986,22 @@ async function runAsyncChecks() {
       assert.match(imagegenText(), /onebot_reply/, '引导段要教 onebot_reply 发图');
       assert.ok(
         pgMake.recorded.toolGetAllScopes.some((scope) => scope && typeof scope === 'object'),
-        'setup 要把宿主第二个参数 Agent 当 scope 传给 tools.getAll(scope)',
+        '可见清单要按 setup 第二个参数 Agent 调 tools.getAll(agent)',
+      );
+      assert.ok(
+        pgMake.recorded.toolGetAllScopes.some((scope) => scope === undefined),
+        '遮罩名单要读无 scope 的 tools.getAll()（全局层）',
       );
       const denyFilter = pgMake.recorded.agentRestricts.at(-1);
       assert.ok(denyFilter && Array.isArray(denyFilter.deny), 'setup 要真的应用遮罩名单');
-      assert.ok(denyFilter.deny.includes('task_board_create') && denyFilter.deny.includes('subagent'), '第三方大件要被遮');
+      assert.ok(denyFilter.deny.includes('task_board_create') && denyFilter.deny.includes('dbhub_list_sources'), '全局层非白名单工具要被遮');
       assert.ok(!denyFilter.deny.includes('generate_image'), '第三方生图工具不能被遮（imageGen.plugin 靠它）');
-      assert.ok(!denyFilter.deny.includes('read'), '基础工具不能被遮');
-      assert.ok(!denyFilter.deny.includes('web_search'), '预设工具（哪怕晚注册）不在遮罩名单');
+      for (const name of ['read', 'write', 'subagent', 'web_search', 'skill', 'wait_agent']) {
+        assert.ok(!denyFilter.deny.includes(name), `预设层工具 ${name} 不能被 hub 的全局遮罩误遮`);
+      }
     } finally {
       pgHub.config.agentPrivates = savedPrivates;
+      pgMake.recorded.globalToolSchemas = null;
       pgMake.recorded.agentToolSchemas = null;
     }
   });
@@ -3008,13 +3032,22 @@ async function runAsyncChecks() {
     const savedPrivates = pgHub.config.agentPrivates;
     pgHub.config.agentPrivates = { ...savedPrivates, 10001: {} };
     try {
-      pgMake.recorded.agentToolSchemas = [
+      // 全局层（遮罩只看它）：这 5 个就是 onebot_tools 该报的全景。
+      pgMake.recorded.globalToolSchemas = [
         { name: 'generate_image', description: '第三方生图' },
         { name: 'read', description: '读文件' },
         { name: 'task_board_create', description: '任务板' },
         { name: 'subagent', description: '子代理' },
         { name: 'web_search', description: '网搜' },
       ];
+      // agent 可见层多两个预设工具：它们不该混进 onebot_tools 的全局名单 / canEnable。
+      pgMake.recorded.agentToolSchemas = [
+        ...pgMake.recorded.globalToolSchemas,
+        { name: 'skill', description: '预设技能' },
+        { name: 'write', description: '预设写文件' },
+      ];
+      // 同 imageGen 用例：先收掉活会话，保证这次 flush 走新 setup、按上面的 globalToolSchemas 重算 deny。
+      await pgHub.mind.pool.retire('private:10001', 'test-onebot-tools-reset');
       pgHub.mind.noteDownstreamSend({
         sessionKey: 'private:10001',
         action: 'send_msg',
@@ -3030,10 +3063,11 @@ async function runAsyncChecks() {
       // list：可见/被遮分两面报告；第三方生图走 pluginImageTools 不被遮。list:true 时 allowed 换成 canEnable 描述行。
       const listed = JSON.parse(await def.execute({ list: true }));
       assert.equal(listed.restricted, true, `默认应挂遮罩；响应=${JSON.stringify(listed)}`);
-      assert.ok(listed.canEnable.some((s) => s.startsWith('task_board_create')) && listed.canEnable.some((s) => s.startsWith('subagent')), '第三方大件进 canEnable');
+      assert.ok(listed.canEnable.some((s) => s.startsWith('task_board_create')) && listed.canEnable.some((s) => s.startsWith('subagent')), `第三方大件进 canEnable：${JSON.stringify(listed).slice(0, 1200)}`);
       assert.ok(!listed.canEnable.some((s) => s.startsWith('generate_image')), '生图工具不该出现在"被遮"里');
       const view0 = JSON.parse(await def.execute({}));
       assert.ok(view0.allowed.includes('read') && view0.allowed.includes('web_search') && view0.allowed.includes('generate_image'), '查询视图：可见名单正确');
+      assert.ok(!view0.allowed.includes('skill') && !view0.allowed.includes('write'), 'onebot_tools 只报全局层，不把预设工具混进来');
       // enable / disable：动的是 deny 名单（enable=从名单删、disable=加进名单）。
       const after1 = JSON.parse(await def.execute({ enable: 'task_board_create', disable: 'read' }));
       assert.ok(after1.allowed.includes('task_board_create'), 'enable 后要可见');
@@ -3050,6 +3084,7 @@ async function runAsyncChecks() {
       assert.ok(after3.allowed.includes('web_search'), 'slim 名单不含 web_search，它必须可见');
     } finally {
       pgHub.config.agentPrivates = savedPrivates;
+      pgMake.recorded.globalToolSchemas = null;
       pgMake.recorded.agentToolSchemas = null;
       pgHub.mind.activeSessionKey = null;
     }
@@ -3060,6 +3095,7 @@ async function runAsyncChecks() {
     pgHub.config.agentPrivates = { ...savedPrivates, 10001: {} };
     pgHub.mind.activeSessionKey = 'private:10001';
     try {
+      pgMake.recorded.globalToolSchemas = [];
       pgMake.recorded.agentToolSchemas = [
         { name: 'read', description: '读文件' },
         { name: 'subagent', description: '子代理' },
@@ -3185,6 +3221,7 @@ async function runAsyncChecks() {
     } finally {
       pgHub.config.agentPrivates = savedPrivates;
       for (const map of [pgHub.preset.choice, pgHub.preset.applied, pgHub.preset.sessionPid, pgHub.preset.notice]) map.clear();
+      pgMake.recorded.globalToolSchemas = null;
       pgMake.recorded.agentToolSchemas = null;
       pgHub.mind.activeSessionKey = null;
     }

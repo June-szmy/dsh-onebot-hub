@@ -544,11 +544,11 @@ agent 写在普通回复里的字**不会**发进 QQ——**只有调 `onebot_re
 
 ### 预设自带的原生工具
 
-默认用精简预设 `onebot-hub-slim`（本插件注册），只给常用的一小撮：读文件、搜代码、跑命令、后台任务、上网、计划。`write` / `edit` / `read_image` 等要时才用 `onebot_tools` 取回——`read_image` 默认不给，是因为 `vision.mode: describe` 时图片只有"描述"这一条路，开了它 agent 会绕过描述自己去翻 blob。
+默认用 DSH 的 `standard` 预设（`default`）：预设原生的 `read` / `write` / `edit` / `apply_patch` / `skill` / `subagent` / `workflow` 等由预设提供。`onebot_tools { preset: 'slim' }` 可换到内置精简预设 `onebot-hub-slim`（只挂文件、搜索、pwsh、job、web、todo 6 个原生工具插件，收起 `skill` / `goal` / `subagent` / `workflow` 等大件）。`write` / `edit` 跟 `dsh-tool-fs` 一起来，精简档也在，不是单独开关。
 
 两条容易误解的：
 
-- **`onebot_tools` 的 enable/disable 管不到预设自带的那些**（宿主的工具限制只作用于全局层）。想换整档工具面就换预设：`onebot_tools { preset: 'default' }`。
+- **`onebot_tools` 的 enable/disable 管不到预设自带的那些**（宿主的工具限制只作用于全局层）。想换整档工具面就换预设（`preset: 'default'` / `preset: 'slim'`）。
 - **`onebot_tools` 的增删只对本次激活有效**：会话退役后回到预设默认。
 
 ## ⏰ 定时任务
