@@ -23,6 +23,7 @@ import { CLIENT_PROBE_PATH, clientReportStatus, installClientProbe, noteClientRe
 import { MODEL_LIST_PATH, installModelListRoute } from '../lib/llm-models.js';
 import { PERSONA_PATH, installPersonaRoute } from '../lib/persona/route.js';
 import { OFFICIAL_QR_PATH, installOfficialQrRoute } from '../lib/official/route.js';
+import { EXTERNAL_SEND_PATH, installExternalSendRoute } from '../lib/external-send.js';
 import { describePolicy, resolvePolicy } from '../lib/router.js';
 import { COMMAND_SPECS } from '../lib/chat-commands.js';
 import { filterForScope, resolveIsolation, setGroupMembershipProvider } from '../lib/memory/isolation.js';
@@ -1197,6 +1198,19 @@ check('自诊断通道：webServer 缺 register 时不假装装上', () => {
   const outcome = installClientProbe({ webServer: { registerUpgrade() {} }, get: () => undefined });
   assert.equal(outcome.available, false);
   assert.match(outcome.note, /register/);
+});
+
+check('外部代发路由：无浏览器 cookie 的桌面脚本也能到达', () => {
+  const registered = [];
+  const ctx = { get: (key) => (key === 'webServer' ? { register: (route) => { registered.push(route); return () => {}; } } : undefined) };
+  const outcome = installExternalSendRoute(ctx);
+  assert.equal(outcome.available, true);
+  assert.equal(outcome.path, EXTERNAL_SEND_PATH);
+  assert.equal(registered.length, 1);
+  assert.equal(registered[0].path, EXTERNAL_SEND_PATH);
+  // DSH 0.3.0-rc.4 默认要求登录态；没写 auth 会让桌面脚本的探活和代发都吃 401，
+  // 脚本于是回落直连 3003，消息就不进 hub 时间线。路由自己仍校验 token / 白名单。
+  assert.equal(registered[0].auth, 'anonymous');
 });
 
 await checkAsync('模型清单路由（m024193）：有 llm 才真列，缺 llm 就如实降级', async () => {
