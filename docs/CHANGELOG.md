@@ -17,7 +17,7 @@
 | `lib/agent/policy.js` | `AWAKE_SILENT_TURNS=5`、轮换 `rotateTurns`/`rotateTokens` 默认值与解析、`segmentTurns`/`segmentTokens`、`outsideSince`/`outsideCapped` |
 | `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理）、`#adoptLive()` 满载时保护刚领养的会话不被淘汰 |
 | `lib/stamp.js` | `mdhms`/`hms`/`fulls` 秒级时间戳 |
-| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录） |
+| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录）；DSH 0.3.0-rc.4 webServer 路由显式 `auth: 'anonymous'`（给无 cookie 的桌面脚本） |
 | `lib/memory/assembler.js` | `renderWindow` 秒级时间与消息行尾引用号、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`）、人物卡精简模式补 `at` 修复事实排序 |
 | `lib/memory/digest.js` | `renderDigest` 秒级时间 |
 | `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`）、宿主 `attachments` 登记收紧到 `maxBytes` 以内 |
@@ -38,7 +38,18 @@
   - `test/load-check.mjs`：guidance 断言锁定「平时不引用 / 两种场景 / quote_expect 不再出现在 guidance」。
   - **mnemon 热记忆**：按六月要求删掉 12-21 那条「QQ 群接话别每条都带引用：只有别人 @ 我时再用引用，平时接话不带…」——被本轮 prompt 取代，避免重复注入。删除回执 success，entryCount 40（2026-12-20T17:15:10.801Z committed）。
 - **验证**：`node --check lib/mind.js lib/reply.js lib/index.js test/load-check.mjs` 通过；`npm test` 全套退出码 0（load-check 97/97；log `default-workspace\tmp\hub-test-20261221-quote-prompt.log`）。
-- **生效**：改的是 hub 源码 / guidance，**待六月重启 DSH**；重启后看新会话是否按「平时不引用」执行。
+- **已验（2026-12-21 10:11）**：六月确认重启后没问题。抽查 09:00 之后的 8 条 `hub-out`，3 条带引用，其余 5 条普通回复未带引用。
+
+### DSH 0.3.0-rc.4 路由默认要求登录态：外部代发入口显式声明 `auth: 'anonymous'`
+
+- **现象**：12-21 重启后，桌面脚本 `desktop-qq-send.ps1` 发出的内容 QQ 能看到，但 hub 时间线没有记录；`-Check` 报 `3003: OK -> 知理(3845702023)`、`hub : FAIL — 试过 9851、6700、14045、3559 都没找到 /onebot-hub/send`。
+- **取证**：
+  - `lib/external-send.js` 还在，`lib/index.js` 仍在挂 `installExternalSendRoute`；脚本 `-Via` 默认 `hub`，payload 自带 `sessionKey` / `text` / `source` / `requestId`，不是补丁丢了或漏传参数。
+  - `GET http://127.0.0.1:9851/onebot-hub/send` 返回 **401**，正文 `unauthorized`（带不带假 `x-hub-token` 都一样）；`GET /` 也是 401。安装的 DSH 0.3.0-rc.4 `dsh-host-webserver` 源码里 `authPolicy()` 是 `auth ?? 'required'`，`WebRoute.auth` 的文档也写明默认 `required`。hub 注册时没传 `auth`，请求在到 handler 之前就被宿主登录态挡了。
+  - 脚本的 `Test-HubRouteAt` 把 401 当成没找到 hub；发送时 `Resolve-HubBase` 返回空，警告后回落 3003 直发。QQ 有、hub 时间线没有就是这么来的。12-21 10:12 时今日 45 条 `hub-out` 都是工具发送，`refs.external` 为 0。
+- **改法**：`installExternalSendRoute` 注册路由加 `auth: 'anonymous'`。这条口子本来就是给无 cookie 的桌面脚本 / 日记链用；自己的 `externalSend.token`、会话白名单、图片目录、只读闸都照旧，宿主也仍执行 Host/Origin 检查。其它 hub 的 webServer 路由是设置页同源 fetch，仍保持默认 `required`，不放宽。
+- **测试**：`test/load-check.mjs` 新增「外部代发路由：无浏览器 cookie 的桌面脚本也能到达」，断言 `registered[0].auth === 'anonymous'`；load-check 98/98，`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261221-external-auth.log`）。代码提交 `cd70dca`。
+- **待验**：改的是 hub 源码，**要重启 DSH 后生效**。重启后 `desktop-qq-send.ps1 -Check` 应重新出现 `hub : OK — http://127.0.0.1:<port>（外部代发入口在）`；再用脚本发一条，时间线应出现 `hub-out` + `refs.external=true`。
 
 ## 2026-12-20
 
