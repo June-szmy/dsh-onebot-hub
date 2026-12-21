@@ -49,7 +49,7 @@
   - 脚本的 `Test-HubRouteAt` 把 401 当成没找到 hub；发送时 `Resolve-HubBase` 返回空，警告后回落 3003 直发。QQ 有、hub 时间线没有就是这么来的。12-21 10:12 时今日 45 条 `hub-out` 都是工具发送，`refs.external` 为 0。
 - **改法**：`installExternalSendRoute` 注册路由加 `auth: 'anonymous'`。这条口子本来就是给无 cookie 的桌面脚本 / 日记链用；自己的 `externalSend.token`、会话白名单、图片目录、只读闸都照旧，宿主也仍执行 Host/Origin 检查。其它 hub 的 webServer 路由是设置页同源 fetch，仍保持默认 `required`，不放宽。
 - **测试**：`test/load-check.mjs` 新增「外部代发路由：无浏览器 cookie 的桌面脚本也能到达」，断言 `registered[0].auth === 'anonymous'`；load-check 98/98，`npm test` 全套退出码 0（log `default-workspace\tmp\hub-test-20261221-external-auth.log`）。代码提交 `cd70dca`。
-- **待验**：改的是 hub 源码，**要重启 DSH 后生效**。重启后 `desktop-qq-send.ps1 -Check` 应重新出现 `hub : OK — http://127.0.0.1:<port>（外部代发入口在）`；再用脚本发一条，时间线应出现 `hub-out` + `refs.external=true`。
+- **已验（2026-12-21 11:23，重启后）**：`desktop-qq-send.ps1 -Check` 出 `3003: OK -> 知理(3845702023)` 与 `hub : OK — http://127.0.0.1:1465（外部代发入口在）`。实发「外部代发修好了，这条是从 hub 走的，看看时间线里能不能查到。」→ `message_id=1689152200`、`1/1 条`；hub 时间线 11:23:09.138 出现 `id=taml75 / direction=hub-out / sessionKey=private:791625996 / decision=sent / refs.external=true / refs.message_id=1689152200`，文本对得上，今日 `refs.external` 计数 0→1。
 
 ## 2026-12-20
 
