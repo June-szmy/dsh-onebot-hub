@@ -421,6 +421,17 @@ check('插件名与依赖声明', () => {
   assert.deepEqual(inject, ['webServer', 'tools']);
 });
 
+check('QQ 私聊引用回源桥：apply 已挂上，默认无超管时整条沉默，状态可查', () => {
+  assert.ok(hub.sessionReplyBridge, 'apply 没把 SessionReplyBridge 挂到 hub 上');
+  const stats = hub.sessionReplyBridge.stats;
+  assert.equal(stats.enabled, false, '默认 chatCommands.superUsers 为空：桥不该工作');
+  assert.equal(stats.routes, 0);
+  assert.equal(typeof stats.hits, 'number');
+  assert.equal(typeof stats.accepted, 'number');
+  assert.equal(typeof stats.failed, 'number');
+  assert.equal(stats.lastError, null);
+});
+
 /** 取出 volatile 字段的真值（`Config(...)` 对带 volatile 的字段返回稳定引用，用 `.get()` 读）。 */
 const plainConfig = (value) => (value && typeof value.get === 'function' ? value.get() : value);
 
@@ -994,6 +1005,80 @@ await checkAsync('枢纽工具只挂在会话装配的 agent 作用域，profile
     undefined,
     '占住 onebot_reply 的应当是会话缓冲版（绑这一轮 reply 句柄），直发版让位',
   );
+});
+
+await checkAsync('QQ 私聊引用回源：hook 命中直接进 sessionController.prompt，不进 mind.observe；非命中照旧 observe', async () => {
+  const origin = 'session-load-check-11111111-1111-4111-8111-111111111111';
+  const promptCalls = [];
+  const controller = {
+    prompt: async (request, signal) => {
+      promptCalls.push({ request, signal });
+      return { accepted: true };
+    },
+  };
+  const hookCtx = makeCtx({ sessionController: controller });
+  const hookHub = apply(hookCtx.ctx, {
+    upstreamUrl: '',
+    upstreamSelfId: '30001000',
+    downstreamTargets: '[]',
+    persist: false,
+    chatCommands: { superUsers: '["10001"]' },
+  });
+  await sleep(60);
+  assert.equal(hookHub.sessionReplyBridge.stats.enabled, true, '配了超管后桥应启用');
+  const observed = [];
+  hookHub.mind.observe = (...args) => {
+    observed.push(args);
+    return undefined;
+  };
+  const recalled = hookHub.sessionReplyBridge.rememberOutbound({
+    sessionKey: 'private:10001',
+    messageId: '4666001',
+    originSessionId: origin,
+    text: '桌面会话外发的原文',
+  });
+  assert.ok(recalled, 'rememberOutbound 没记上');
+  const quoted = {
+    post_type: 'message',
+    message_type: 'private',
+    self_id: 30001000,
+    user_id: 10001,
+    message_id: 4666101,
+    message: [
+      { type: 'reply', data: { id: 4666001 } },
+      { type: 'text', data: { text: '引用回复的正文' } },
+    ],
+  };
+  const entry = {
+    id: 't-load-check-in',
+    direction: 'upstream-in',
+    kind: 'private_message',
+    sessionKey: 'private:10001',
+    refs: { message_id: 4666101 },
+    payload: quoted,
+  };
+  hookHub.hooks.onUpstreamEvent(entry, { event: quoted });
+  await hookHub.sessionReplyBridge.whenIdle();
+  assert.equal(promptCalls.length, 1, '命中的引用回复应恰好调一次 sessionController.prompt');
+  assert.equal(observed.length, 0, '命中后不该再进 mind.observe（hub 模型不参与）');
+  assert.equal(promptCalls[0].request.sessionId, origin);
+  assert.equal(promptCalls[0].request.mode, 'steer');
+  assert.match(promptCalls[0].request.content[0].text, /^\[六月在 QQ 引用回复你 \d\d:\d\d 发的「桌面会话外发的原文」\]\n引用回复的正文$/);
+  assert.equal(entry.refs.sessionBridge.state, 'accepted');
+  assert.equal(hookHub.sessionReplyBridge.stats.accepted, 1);
+
+  // 非引用（超管普通私聊）照原路给 mind.observe
+  const plain = {
+    ...quoted,
+    message_id: 4666102,
+    message: [{ type: 'text', data: { text: '不引用，照常聊' } }],
+  };
+  hookHub.hooks.onUpstreamEvent(
+    { ...entry, id: 't-load-check-plain', refs: { message_id: 4666102 }, payload: plain },
+    { event: plain },
+  );
+  assert.equal(observed.length, 1, '非命中必须照旧走 mind.observe');
+  hookHub.sessionReplyBridge.stop();
 });
 
 check('会话版回复工具挂不上时，直发版 onebot_reply 顶位（m11162 让位规则不能把能力让没）', () => {
@@ -1943,6 +2028,10 @@ async function runAsyncChecks() {
     assert.equal(typeof value.memory.total, 'number');
     assert.equal(typeof value.agents.observed, 'number');
     assert.match(String(value.agentPolicy), /模式 /, 'sleep/awake 策略要报出来');
+    assert.equal(typeof value.sessionReplyBridge?.routes, 'number', '缺 sessionReplyBridge 桥统计');
+    assert.equal(typeof value.sessionReplyBridge.hits, 'number');
+    assert.equal(typeof value.sessionReplyBridge.failed, 'number');
+    assert.ok('lastError' in value.sessionReplyBridge, '缺 lastError');
   });
 
   await checkAsync('会话级模型选择已装配：hub.models 存得住，/model 与 /vmodel 挂得上', async () => {
