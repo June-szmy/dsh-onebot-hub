@@ -7,8 +7,8 @@
 | 文件 | 当前改动 |
 | --- | --- |
 | `lib/session-scope.js`（新增） | 用 `AsyncLocalStorage` 记本轮会话键 |
-| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext`、引用号行尾与 guidance |
-| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单分层读（全局层：无 scope 的 `tools.getAll()`；当前可见：`tools.getAll(agent)`；兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 `quote_ref`/`quote_expect` 与回执回显、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计 |
+| `lib/mind.js` | 会话作用域包装、沉默轮 `pool.isBusy()` 守卫、段内轮换（轮数/token 先到先换、清状态、保持 awake）、子代理保活守卫、外部代发回流、开局快照 30 行、live 上下文静态/动态拆分与 `#staticGiven` 账本（含按会话 epoch 回写修复）、按会话隔离的说话人账本（`#turnActors`）、同轮发送累加与外部代发隔离、`sentNow` 结算修复、`CROSS_GUIDANCE` 换行拼接、token 用量累计、`resetContext`、引用号行尾与 guidance、`hub-out.refs` 带 `originSessionId` / `replyRoute`（2026-12-23） |
+| `lib/index.js` | 会话归属推断、`reasoningEffort` 落请求、预设默认 default、工具遮罩白名单/通配、工具清单分层读（全局层：无 scope 的 `tools.getAll()`；当前可见：`tools.getAll(agent)`；兼容旧 `schemas()`）、生图引导每次装配现算、任务状态对接、`onebot_reply` 调用即发、外部代发路由与配置、引用 `quote_ref`/`quote_expect` 与回执回显、`onebot_memory` 回执瘦身与按 `staticShifted` 清静态账、`liveContext` 不再传全局 `activeActorId`、`onebot_memes list q` 筛选、`onebot_context` 分块统计、QQ 私聊引用回源桥装配与 `onUpstreamEvent` 分诊、`onebot_hub_status.sessionReplyBridge` |
 | `lib/tasks.js` | 适配宿主 `schedule` 新签名、`wakeResultLabel` 读 `sentCount` 记账、`syncFromHost()` 对账、定时提醒到点闸、段内轮换只统计当前总机会话且重建提醒帧统一为 `[定时提醒]` |
 | `lib/chat-commands.js` | `!reset` 走 `Mind.resetContext()`，真交还宿主会话 |
 | `lib/reply.js` | `resolveQuoteRef()`：只认 hub 的 `t…` 引用号，核对会话/时效/原文摘录后映射上游 `message_id`；`quote_ref` / `quote_expect` schema |
@@ -17,7 +17,8 @@
 | `lib/agent/policy.js` | `AWAKE_SILENT_TURNS=5`、轮换 `rotateTurns`/`rotateTokens` 默认值与解析、`segmentTurns`/`segmentTokens`、`outsideSince`/`outsideCapped` |
 | `lib/agent/pool.js` | `hasRunningSubagents()`（查直接子代理）、`#adoptLive()` 满载时保护刚领养的会话不被淘汰 |
 | `lib/stamp.js` | `mdhms`/`hms`/`fulls` 秒级时间戳 |
-| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录）；DSH 0.3.0-rc.4 webServer 路由显式 `auth: 'anonymous'`（给无 cookie 的桌面脚本） |
+| `lib/external-send.js`（新增） | `POST /onebot-hub/send` 外部代发入口；失败响应不写去重表、空 `storageDir` 不拼默认 media 目录、路径包含判断改用 `path.relative`（兼容 Windows 大小写与盘符根目录）；DSH 0.3.0-rc.4 webServer 路由显式 `auth: 'anonymous'`（给无 cookie 的桌面脚本）；2026-12-23 起显式 `replyRoute:true` + 合法 `originSessionId`（只私聊）才在成功后记引用回源路由 |
+| `lib/session-reply-bridge.js`（新增） | 桌面 QQ 消息 → 源会话：`session-bridge/routes.json`（7 天 TTL / 最多 2000 条）、入站私聊引用匹配（超管 + 纯文字）、`sessionController.prompt(mode:'steer')`、去重（pending→unknown 不重发）、归档预检与失败系统提示、桥统计 |
 | `lib/memory/assembler.js` | `renderWindow` 秒级时间与消息行尾引用号、`staticText`/`dynamicText` 拆分（静态名单 `memory`/`self`/`memes`）、人物卡精简模式补 `at` 修复事实排序 |
 | `lib/memory/digest.js` | `renderDigest` 秒级时间 |
 | `lib/media.js` | `hub-media:` 引用读取返回形状修复（`bytes` → `data`）、宿主 `attachments` 登记收紧到 `maxBytes` 以内 |
@@ -26,6 +27,35 @@
 另有 **不在上表但已改动** 的文件：`lib/memes/store.js`（表情清单文案/按关键词查表的提示）、`package.json`（本地安装方式带来的字段差异）。历史补丁 `lib/hub.js`、`lib/vision.js`、`lib/media/gif.js` 已于 2026-12-01 摘除（见当日记录）。
 
 ---
+
+## 2026-12-23
+
+### 桌面 QQ 私聊引用回复 → 源 DSH 会话（`-ReplyRoute`，只做私聊）
+
+- **六月拍板（12:45）**：只做私聊 `private:*`；其余按设计稿建议——脚本显式 `-ReplyRoute` 才带 `originSessionId`；成功不回执、失败才发系统提示。设计稿与交接：`default-workspace/docs/plans/DESIGN-20261223-hub-qq-session-reply.md`、`HANDOFF-20261223-hub-qq-session-reply.md`。
+- **DSH 0.3.0-rc.4 探针（源码级 + 假件）**：`sessionController` 在 runtime inspect 里确认有 `resolveAgent` / `prompt` / `state`；读安装包 `dsh-api-session-controller/src/index.ts` / `commands.ts` / `agent.ts` 与 `dsh-agent/src/runtime-types.ts`：
+  - `prompt(request, signal)` 请求字段为 `requestId / sessionId / mode('queue'|'steer') / content / clientTimeZone?`，返回 `{accepted:true}`；`mode:'steer'` 走 `agent.steer()`——空闲会话起一轮、运行中下一个 step 边界收到；冷会话由 `resolveAgent` 自动 resume（不是报错）。
+  - 失败形状：未知 → `RemoteError('session/not-found')`；subagent → `session/agent-busy`（message 含 `owned by subagent routing`）；写句柄冲突 → `session/writer-held`。`RemoteError` 的 `.code` 是自身字段（`dsh-typert-protocol/src/remote-error.ts`）。
+  - **归档与设计稿假设不同**：controller 不检查 archive，`prompt` 会 accepted，随后 `agent/pre-step` 被 `ArchivedSessionGate` 拒绝、loop 结束为 blocked（不发模型请求）。桥因此在调 `prompt` **之前**自己查 `ctx.get('workspaceRegistry').archivedSessionIds`，命中归档直接记失败并发系统提示，不让 controller 自动 resume 归档会话。其余行为按设计稿接。
+- **发送侧（`C:\Users\Administrator\.dsh\profiles\desktop\scripts\desktop-qq-send.ps1`）**：
+  - 新增 `-ReplyRoute` switch（UTF-8 BOM 保留）：只在该 switch 打开时读 `$env:DSH_SESSION_ID` 并写进请求体 `originSessionId` + `replyRoute:true`；默认调用字段完全不变（连 `originSessionId` 都不传）。
+  - `-ReplyRoute` 下：env 为空 / 不像 `session-…` / 超 128 → 直接报错不发；`-Via onebot` 或 `-Group` 直接拒绝；找不到 hub 或 hub 返回失败 → 报错退出，不回落 3003。
+- **hub 发送与记账**：
+  - `lib/external-send.js`：`replyRoute === true` 时只接受 `private:*`、合法 `originSessionId`、桥可用且 superUsers 非空，否则 400/403/503 且不发；成功有上游 `message_id` 才调 `sessionReplyBridge.rememberOutbound({sessionKey,messageId,originSessionId,text})`；失败 / `dryRun` / 无 `message_id` 不记。传进 `mind.deliver` 的 candidate 加 `originSessionId` + `replyRoute:true`（session id 不进 QQ 正文）。
+  - `lib/mind.js`：`hub-out` 的 `refs` 加 `originSessionId`、`replyRoute:true`（与 `message_id` 同一份 refs，`onebot_timeline` 直接可见）；发送语义不变。
+- **新增 `lib/session-reply-bridge.js`**：
+  - `rememberOutbound` 只收 private 会话 + 合法源 id + 非空 messageId；路由键 `sessionKey|message_id`，`text` 截 500 字（只供摘录确认）；`routes.json` 经现有 `JsonStore` 原子写（remember 防抖，pending/accepted/failed 状态边界直接写盘）。
+  - `tryRouteInbound` 同步判定，只有 `event.post_type==='message'` + `private:*` + 发送者在 `chatCommands.superUsers` + `replyTargetId(event)` 命中 `(sessionKey,id)` 路由且未过期 + 纯文字 + 有入站 message_id + `sessionController` 可用才接管。正文只取 `text` 段，剥掉 `reply`/`at` 与开头的 `↩回复…` 摘要；带图片/语音/视频/合并转发/卡片/表情等任何非文字段都返回 false，照常走 `mind.observe`。
+  - 命中后：入站条目先写 `refs.sessionBridge.state='pending'` + delivery `pending` 落盘 → 异步 `controller.prompt({requestId:'qq-session-bridge-'+uuid, sessionId, mode:'steer', content:[{type:'text', text: 来源头+正文}]})` → 成功写 `accepted`、失败写 `failed/error` 与 `lastError`；不自动重试。来源头 `[六月在 QQ 引用回复你 HH:MM 发的「…」]`（HH:MM 取外发 `createdAt`，原文摘录 80 字）。
+  - 归档/不存在/subagent/writer-held/未知错误：不二次 prompt；失败时调 `mind.deliver(..., { system:'session-reply-bridge' })` 发一条 `[没转出去] …` 到同一私聊（不设 `external`，不进外部代发回流；QQ 系统提示里的 session id 被抹掉）；成功不发 QQ 回执。
+  - 同一入站 message_id 重放：仍由桥接管（不进 `mind.observe`，避免 hub 模型重复答），但不再调 prompt；不同入站 message_id 引用同一条外发各转一次。加载时清 7 天过期路由、最多保留 2000 条；deliveries 上限 5000（同 7 天 TTL）。重启看到 `pending` → 改 `unknown` 并写回，重放不补发。
+- **接线（`lib/index.js`）**：构造桥（`ctx.get('sessionController')` / `ctx.get('workspaceRegistry')?.archivedSessionIds` 惰性取，不新增 inject）；`hub.hooks.onUpstreamEvent` 先 `sessionReplyBridge.tryRouteInbound(entry, info)`，false 才 `mind.observe(entry, info)`；`hub.sessionReplyBridge` 暴露给诊断，`onebot_hub_status.sessionReplyBridge` 增加统计（routes/deliveries/hits/accepted/failed/duplicates/notices/pending/unknown/lastError/lastErrorAt）；links cleanup 里 `bridge.stop()` 后 `hub.stop()`。不启用 `tool-session-control`、不改 keepTools、不装社区 bridge、不动 DSH 本体。
+- **测试**：
+  - 新增 `test/session-reply-bridge.mjs`（14 组、内含多条子断言）：纯函数（origin 校验、附件过滤、来源头摘录）、外发记账/落盘、命中成功、9 类非命中、重放与不同入站、归档/不存在/subagent/writer-held/generic 失败与系统提示、重启恢复/TTL/上限、pending→unknown、`mind.deliver` refs、`external-send` 校验/成功/默认/dryRun/失败/无 message_id/去重。`node test/session-reply-bridge.mjs` → `14/14 passed`。
+  - `test/load-check.mjs` 新增 2 条：apply 后桥默认沉默与状态字段；带 `sessionController` fake + 超管配置时 hook 命中直接 `prompt`、不进 `mind.observe`，非命中照旧 `observe`。load-check **100/100**。
+  - `node --check`（桥 / external-send / mind / index / 两份测试）通过；`npm test` 全套退出码 **0**（log `default-workspace/tmp/hub-test-20261223-session-reply.log`）。
+  - 桌面脚本用临时 fake hub（`tmp/qq-send-fake-hub.mjs` + `tmp/test-desktop-qq-send.ps1`，随机本地端口，不碰真 SnowLuma）验 A：22/22——带 `-ReplyRoute` 的 body `originSessionId === DSH_SESSION_ID` 且 `replyRoute:true`；默认调用两字段都不出现；env 空/非法、`-Via onebot`、`-Group` 都报错且零请求；找不到 hub、hub 502 都不回落 3003。
+- **提交**：功能提交 `dbe880a`（本轮不自行重启 DSH；**重启后真机验证待六月**：发一条 `-ReplyRoute` 私聊 → 引用回复 → 查 `hub-out.refs.originSessionId` / `refs.message_id`、入站 `refs.sessionBridge`、源会话是否收到 prompt）。
 
 ## 2026-12-21
 
