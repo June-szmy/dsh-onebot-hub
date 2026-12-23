@@ -55,7 +55,12 @@
   - `test/load-check.mjs` 新增 2 条：apply 后桥默认沉默与状态字段；带 `sessionController` fake + 超管配置时 hook 命中直接 `prompt`、不进 `mind.observe`，非命中照旧 `observe`。load-check **100/100**。
   - `node --check`（桥 / external-send / mind / index / 两份测试）通过；`npm test` 全套退出码 **0**（log `default-workspace/tmp/hub-test-20261223-session-reply.log`）。
   - 桌面脚本用临时 fake hub（`tmp/qq-send-fake-hub.mjs` + `tmp/test-desktop-qq-send.ps1`，随机本地端口，不碰真 SnowLuma）验 A：22/22——带 `-ReplyRoute` 的 body `originSessionId === DSH_SESSION_ID` 且 `replyRoute:true`；默认调用两字段都不出现；env 空/非法、`-Via onebot`、`-Group` 都报错且零请求；找不到 hub、hub 502 都不回落 3003。
-- **提交**：功能提交 `dbe880a`（本轮不自行重启 DSH；**重启后真机验证待六月**：发一条 `-ReplyRoute` 私聊 → 引用回复 → 查 `hub-out.refs.originSessionId` / `refs.message_id`、入站 `refs.sessionBridge`、源会话是否收到 prompt）。
+- **提交**：功能提交 `dbe880a`；文档提交 `07c1467`。
+- **已验（2026-12-23 15:02，六月重启后）**：
+  - `startup.log` 14:24:41 本地 `apply:done`（新 hub 已加载）；`onebot_hub_status.sessionReplyBridge` 可见。
+  - 桌面源会话 `session-62a5cb0d-bd45-48ea-9726-64d39df7cb20` 用 `desktop-qq-send.ps1 -ReplyRoute` 发私聊：`routes.json` 记 `private:791625996|989987569`、`originSessionId` 对得上、`text` 是外发原文；`hub-out` 15:00:52.197 `refs.originSessionId/replyRoute:true/message_id=989987569` 对上。
+  - 六月 15:02:08.663 在 QQ 引用该消息回「好的」：入站 `1347834929` 15:02:08.663 到 hub，15:02:08.694 delivery `accepted`（requestId `qq-session-bridge-aff16cb3-0e39-400d-aa8e-e821a0ba5a22`），源会话 transcript 15:02:08.693 `agent/inbox/spliced` 收到 prompt，正文 `[六月在 QQ 引用回复你 15:00 发的「老大，带 -ReplyRoute 的私聊测试来了：引用回复这条，应该会转回我现在的会话。」]\n好的`；15:02:23.773 模型完成回复。**桥入站→accepted 31ms**。
+  - 延迟口径：该次源会话正在跑工具 step（15:01:14–15:02:13），`mode:'steer'` 只能到下一个 step 边界（15:02:13.06 才成为 user message，等 4.4s），其余约 10.7s 是模型生成/验证；不是桥慢。空闲会话 `steer` 直接起一轮。待办 `hub-qq-session-reply` 已验并归档。
 
 ## 2026-12-21
 
